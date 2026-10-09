@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{1A435E25-E047-4B17-AA1D-5B49B4C5D711}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumoAuth", "src\LumoAuth\LumoAuth.csproj", "{6DA3FACB-B8C6-4AA9-AE98-DEEBB3F51FC0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumoAuth.AspNetCore", "src\LumoAuth.AspNetCore\LumoAuth.AspNetCore.csproj", "{44324D46-ED28-4D28-AFAE-A40FDCA579E8}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{56BCFEEA-1FF6-4A1E-B746-6465E7BCBD35}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumoAuth.Tests", "tests\LumoAuth.Tests\LumoAuth.Tests.csproj", "{AE832867-24D2-48A8-94A5-68F5F3287881}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumoAuth.AspNetCore.Tests", "tests\LumoAuth.AspNetCore.Tests\LumoAuth.AspNetCore.Tests.csproj", "{F69D3281-9F2E-4483-A32F-84C448F2E818}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{6DA3FACB-B8C6-4AA9-AE98-DEEBB3F51FC0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6DA3FACB-B8C6-4AA9-AE98-DEEBB3F51FC0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6DA3FACB-B8C6-4AA9-AE98-DEEBB3F51FC0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6DA3FACB-B8C6-4AA9-AE98-DEEBB3F51FC0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{44324D46-ED28-4D28-AFAE-A40FDCA579E8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{44324D46-ED28-4D28-AFAE-A40FDCA579E8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{44324D46-ED28-4D28-AFAE-A40FDCA579E8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{44324D46-ED28-4D28-AFAE-A40FDCA579E8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AE832867-24D2-48A8-94A5-68F5F3287881}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AE832867-24D2-48A8-94A5-68F5F3287881}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AE832867-24D2-48A8-94A5-68F5F3287881}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AE832867-24D2-48A8-94A5-68F5F3287881}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F69D3281-9F2E-4483-A32F-84C448F2E818}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F69D3281-9F2E-4483-A32F-84C448F2E818}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F69D3281-9F2E-4483-A32F-84C448F2E818}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F69D3281-9F2E-4483-A32F-84C448F2E818}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{6DA3FACB-B8C6-4AA9-AE98-DEEBB3F51FC0} = {1A435E25-E047-4B17-AA1D-5B49B4C5D711}
+		{44324D46-ED28-4D28-AFAE-A40FDCA579E8} = {1A435E25-E047-4B17-AA1D-5B49B4C5D711}
+		{AE832867-24D2-48A8-94A5-68F5F3287881} = {56BCFEEA-1FF6-4A1E-B746-6465E7BCBD35}
+		{F69D3281-9F2E-4483-A32F-84C448F2E818} = {56BCFEEA-1FF6-4A1E-B746-6465E7BCBD35}
+	EndGlobalSection
+EndGlobal

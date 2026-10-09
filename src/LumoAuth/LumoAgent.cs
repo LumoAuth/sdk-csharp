@@ -1,0 +1,279 @@
+using System.Text.Json;
+using LumoAuth.Errors;
+using LumoAuth.Models;
+using LumoAuth.Resources;
+
+namespace LumoAuth;
+
+/// <summary>
+/// The client for an AI agent acting under its own identity.
+/// <para>It owns an OAuth 2.0 client-credentials token and refreshes it transparently, so no call
+/// has to be preceded by an explicit login:</para>
+/// <code>
+/// var agent = LumoAgent.FromEnvironment(); // AGENT_CLIENT_ID, AGENT_CLIENT_SECRET, LUMOAUTH_*
+///
+/// bool allowed = await agent.IsAllowedAsync("document.read", new { id = "doc_99" });
+/// await agent.RequireCapabilityAsync("tool:search_web");     // throws LumoAuthPermissionDeniedException
+/// ApprovalResult approval = await agent.Approvals.RequireAsync(new ApprovalRequest
+/// {
+///     TaskId = "wire-001", Reason = "Wire $4,500 to INV-7741", OnBehalfOf = "ada@acme.com", Impact = ApprovalImpact.High,
+/// });
+/// </code>
+/// For the AAuth protocol (cryptographic agent identity and RFC 9421 message signing) use
+/// <see cref="AAuth.AAuthClient"/> instead.
+/// <para>A <c>LumoAgent</c> is safe for concurrent use; concurrent callers share one in-flight
+/// token request, and the token is renewed a minute before it expires.</para>
+/// </summary>
+public sealed class LumoAgent : IConfidentialClient, IDisposable
+{
+    /// <summary>Subtracted from expires_in so the agent refreshes before the token actually expires.</summary>
+    internal static readonly TimeSpan RefreshBuffer = TimeSpan.FromSeconds(60);
+
+    private readonly SemaphoreSlim _refreshLock = new(1, 1);
+    private readonly IReadOnlyList<string> _scopes;
+    private volatile string? _accessToken;
+    private DateTimeOffset _refreshAt = DateTimeOffset.MinValue;
+    private volatile IReadOnlyList<string> _tokenScopes = Array.Empty<string>();
+    private volatile AgentIdentity? _identity;
+    private volatile UserInfo? _info;
+
+    /// <summary>An agent from explicit options; unset members fall back to environment variables. No network call is made until the first request.</summary>
+    /// <exception cref="LumoAuthConfigException">no client ID and secret are available</exception>
+    public LumoAgent(LumoAgentOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        BaseUrl = LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl), LumoAuthOptions.DefaultBaseUrl)!.TrimEnd('/');
+        OrgId = LumoAuthOptions.FirstNonBlank(options.OrgId, LumoAuthOptions.Env(LumoAuthOptions.EnvOrgId));
+        var clientId = LumoAuthOptions.FirstNonBlank(options.ClientId, LumoAuthOptions.Env(LumoAgentOptions.EnvClientId));
+        var clientSecret = LumoAuthOptions.FirstNonBlank(options.ClientSecret, LumoAuthOptions.Env(LumoAgentOptions.EnvClientSecret));
+        if (clientId is null || clientSecret is null)
+        {
+            throw new LumoAuthConfigException(
+                "agent credentials are required: set AGENT_CLIENT_ID and AGENT_CLIENT_SECRET, or pass ClientId and ClientSecret in the options");
+        }
+        ClientId = clientId;
+        ClientSecret = clientSecret;
+        RedirectUri = options.RedirectUri;
+        _scopes = options.Scopes?.ToArray() ?? Array.Empty<string>();
+        Client = new LumoAuthClient(new LumoAuthOptions
+        {
+            BaseUrl = BaseUrl,
+            OrgId = OrgId,
+            TokenProvider = ct => GetAccessTokenAsync(ct)!,
+            Timeout = options.Timeout,
+            HttpClient = options.HttpClient,
+            SkipCertValidation = options.SkipCertValidation,
+            UserAgent = options.UserAgent,
+        });
+    }
+
+    /// <summary>An agent with explicit credentials.</summary>
+    public LumoAgent(string clientId, string clientSecret, string? orgId = null, string? baseUrl = null)
+        : this(new LumoAgentOptions { ClientId = clientId, ClientSecret = clientSecret, OrgId = orgId, BaseUrl = baseUrl })
+    {
+    }
+
+    /// <summary>An agent configured entirely from environment variables.</summary>
+    public static LumoAgent FromEnvironment() => new(new LumoAgentOptions());
+
+    // ── Namespaces ────────────────────────────────────────────────────
+
+    public AgentsResource Agents => Client.Agents;
+
+    public JitResource Jit => Client.Jit;
+
+    public DelegationResource Delegation => Client.Delegation;
+
+    public ApprovalsResource Approvals => Client.Approvals;
+
+    public McpResource Mcp => Client.Mcp;
+
+    public PermissionsResource Permissions => Client.Permissions;
+
+    /// <summary>The underlying general-purpose client, for the other namespaces (Zanzibar, ABAC, Auth) and the escape hatch.</summary>
+    public LumoAuthClient Client { get; }
+
+    public string BaseUrl { get; }
+
+    public string? OrgId { get; }
+
+    public string ClientId { get; }
+
+    public string ClientSecret { get; }
+
+    public string? RedirectUri { get; }
+
+    // ── Authentication ────────────────────────────────────────────────
+
+    /// <summary>
+    /// Performs the client-credentials grant and caches the token. Every API call does this on
+    /// demand, so call it directly only to fail fast at startup or to request non-default scopes.
+    /// </summary>
+    public async Task<string> AuthenticateAsync(IEnumerable<string>? requestedScopes = null, CancellationToken cancellationToken = default)
+    {
+        var requested = requestedScopes?.ToArray() is { Length: > 0 } explicitScopes ? explicitScopes : _scopes;
+        var token = await Client.Auth.ClientCredentialsAsync(ClientId, ClientSecret, requested, cancellationToken).ConfigureAwait(false);
+        var expiresIn = token.ExpiresIn > 0 ? TimeSpan.FromSeconds(token.ExpiresIn) : TimeSpan.FromHours(1);
+        await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            _accessToken = token.AccessToken;
+            _refreshAt = DateTimeOffset.UtcNow + expiresIn - RefreshBuffer;
+            _tokenScopes = token.Scopes;
+            return token.AccessToken;
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// A valid access token, authenticating or refreshing when the cached one is missing or within
+    /// a minute of expiry. Doubles as the token provider for the underlying client. Concurrent
+    /// callers collapse onto a single token request.
+    /// </summary>
+    public async ValueTask<string> GetAccessTokenAsync(CancellationToken cancellationToken = default)
+    {
+        var cached = CachedToken();
+        if (cached is not null)
+        {
+            return cached;
+        }
+        await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            cached = CachedToken();
+            if (cached is not null)
+            {
+                return cached;
+            }
+            var requested = _tokenScopes.Count > 0 ? _tokenScopes : _scopes;
+            var token = await Client.Auth.ClientCredentialsAsync(ClientId, ClientSecret, requested, cancellationToken).ConfigureAwait(false);
+            var expiresIn = token.ExpiresIn > 0 ? TimeSpan.FromSeconds(token.ExpiresIn) : TimeSpan.FromHours(1);
+            _accessToken = token.AccessToken;
+            _refreshAt = DateTimeOffset.UtcNow + expiresIn - RefreshBuffer;
+            _tokenScopes = token.Scopes;
+            return token.AccessToken;
+        }
+        finally
+        {
+            _refreshLock.Release();
+        }
+    }
+
+    private string? CachedToken()
+    {
+        var token = _accessToken;
+        return !string.IsNullOrEmpty(token) && DateTimeOffset.UtcNow < _refreshAt ? token : null;
+    }
+
+    /// <summary>The scopes granted by the last authentication.</summary>
+    public IReadOnlyList<string> TokenScopes => _tokenScopes;
+
+    // ── Ask API and self-inspection ───────────────────────────────────
+
+    /// <summary>Asks whether the agent may perform an action: the preflight check before an LLM tool call.</summary>
+    public Task<AgentAskResult> AskAsync(string action, object? context = null, CancellationToken cancellationToken = default)
+        => Client.Agents.AskAsync(action, context, cancellationToken);
+
+    /// <summary><see cref="AskAsync"/> reduced to a boolean.</summary>
+    public Task<bool> IsAllowedAsync(string action, object? context = null, CancellationToken cancellationToken = default)
+        => Client.Agents.IsAllowedAsync(action, context, cancellationToken);
+
+    /// <summary>The agent's own identity, capabilities, and workspace, cached after the first call.</summary>
+    public async Task<AgentIdentity> IdentityAsync(bool refresh = false, CancellationToken cancellationToken = default)
+    {
+        var cached = _identity;
+        if (cached is not null && !refresh)
+        {
+            return cached;
+        }
+        var fresh = await Client.Agents.MeAsync(cancellationToken).ConfigureAwait(false);
+        _identity = fresh;
+        return fresh;
+    }
+
+    /// <summary>The agent's UserInfo claims (capabilities, budget policy), cached after the first call.</summary>
+    public async Task<UserInfo> InfoAsync(bool refresh = false, CancellationToken cancellationToken = default)
+    {
+        var cached = _info;
+        if (cached is not null && !refresh)
+        {
+            return cached;
+        }
+        var fresh = await Client.Agents.InfoAsync(cancellationToken).ConfigureAwait(false);
+        _info = fresh;
+        return fresh;
+    }
+
+    /// <summary>The agent's capability slugs.</summary>
+    public async Task<IReadOnlyList<string>> CapabilitiesAsync(CancellationToken cancellationToken = default)
+        => (await InfoAsync(false, cancellationToken).ConfigureAwait(false)).Capabilities;
+
+    /// <summary>Whether the agent holds a capability.</summary>
+    public async Task<bool> HasCapabilityAsync(string capability, CancellationToken cancellationToken = default)
+        => (await CapabilitiesAsync(cancellationToken).ConfigureAwait(false)).Contains(capability, StringComparer.Ordinal);
+
+    /// <summary>
+    /// The guard for a capability-gated method: returns normally when the agent holds the
+    /// capability and throws <see cref="LumoAuthPermissionDeniedException"/> (with status 0, since no
+    /// request was made) when it does not.
+    /// </summary>
+    public async Task RequireCapabilityAsync(string capability, CancellationToken cancellationToken = default)
+    {
+        if (!await HasCapabilityAsync(capability, cancellationToken).ConfigureAwait(false))
+        {
+            throw LumoAuthPermissionDeniedException.Local(
+                $"agent lacks the required capability {capability} - update the agent registration to include it");
+        }
+    }
+
+    /// <summary>The agent's budget policy; <see cref="AgentBudget.None"/> when there is none.</summary>
+    public async Task<AgentBudget> BudgetAsync(CancellationToken cancellationToken = default)
+        => (await InfoAsync(false, cancellationToken).ConfigureAwait(false)).BudgetPolicy ?? AgentBudget.None;
+
+    /// <summary>
+    /// Throws <see cref="LumoAuthBudgetExceededException"/> when the agent's daily token budget is
+    /// spent. Budget state is cached with the rest of the agent info; call <c>InfoAsync(refresh: true)</c>
+    /// first for a live reading.
+    /// </summary>
+    public async Task CheckBudgetAsync(CancellationToken cancellationToken = default)
+    {
+        var budget = await BudgetAsync(cancellationToken).ConfigureAwait(false);
+        if (budget.Exhausted)
+        {
+            throw new LumoAuthBudgetExceededException(budget);
+        }
+    }
+
+    /// <summary>Creates or updates this agent's record in the organization directory, using its own client ID when the request has none.</summary>
+    public Task<AgentRegistration> RegisterAsync(RegisterAgentRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var effective = string.IsNullOrWhiteSpace(request.ClientId) ? request with { ClientId = ClientId } : request;
+        return Client.Agents.RegisterAsync(effective, cancellationToken);
+    }
+
+    /// <summary>Exchanges the agent's token for one scoped to a secured MCP server.</summary>
+    public Task<string> McpTokenAsync(string serverId, CancellationToken cancellationToken = default)
+        => Client.Mcp.TokenAsync(serverId, null, cancellationToken);
+
+    // ── Generic requests ──────────────────────────────────────────────
+
+    /// <summary>Sends an authenticated request to any endpoint. See <see cref="LumoAuthClient.RequestAsync{T}"/>.</summary>
+    public Task<T?> RequestAsync<T>(string method, string path, object? body = null, CancellationToken cancellationToken = default) where T : class
+        => Client.RequestAsync<T>(method, path, body, cancellationToken);
+
+    public Task<JsonElement?> RequestJsonAsync(string method, string path, object? body = null, CancellationToken cancellationToken = default)
+        => Client.RequestJsonAsync(method, path, body, cancellationToken);
+
+    public Task<HttpResponseMessage> RequestRawAsync(string method, string path, object? body = null, CancellationToken cancellationToken = default)
+        => Client.RequestRawAsync(method, path, body, cancellationToken);
+
+    public void Dispose()
+    {
+        Client.Dispose();
+        _refreshLock.Dispose();
+    }
+}

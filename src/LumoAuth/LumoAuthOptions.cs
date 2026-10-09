@@ -1,0 +1,112 @@
+namespace LumoAuth;
+
+/// <summary>
+/// Settings for a <see cref="LumoAuthClient"/>. Every unset member falls back to an environment
+/// variable (<c>LUMOAUTH_URL</c>, <c>LUMOAUTH_ORG_ID</c>, <c>LUMOAUTH_API_KEY</c>), so an empty
+/// options object is enough in a configured deployment. The plain members bind from configuration
+/// (<c>appsettings.json</c>, the <c>LumoAuth</c> section) in ASP.NET Core.
+/// <code>
+/// var lumo = new LumoAuthClient(new LumoAuthOptions
+/// {
+///     OrgId = "acme-corp",
+///     ApiKey = Environment.GetEnvironmentVariable("LUMOAUTH_API_KEY"),
+///     Timeout = TimeSpan.FromSeconds(10),
+/// });
+/// </code>
+/// </summary>
+public sealed class LumoAuthOptions
+{
+    /// <summary>The LumoAuth cloud instance, used when neither the options nor <c>LUMOAUTH_URL</c> supply one.</summary>
+    public const string DefaultBaseUrl = "https://app.lumoauth.dev";
+
+    public const string EnvBaseUrl = "LUMOAUTH_URL";
+    public const string EnvOrgId = "LUMOAUTH_ORG_ID";
+    public const string EnvApiKey = "LUMOAUTH_API_KEY";
+
+    /// <summary>The LumoAuth instance URL (US: https://app.lumoauth.dev, EU: https://eu.app.lumoauth.dev). Defaults to <c>$LUMOAUTH_URL</c>, then <see cref="DefaultBaseUrl"/>.</summary>
+    public string? BaseUrl { get; set; }
+
+    /// <summary>The organization slug, required for org-scoped endpoints (ABAC, agents, JIT, approvals, OAuth). Defaults to <c>$LUMOAUTH_ORG_ID</c>.</summary>
+    public string? OrgId { get; set; }
+
+    /// <summary>Authenticates with a tenant API key, sent as <c>X-API-Key</c>. The usual choice for backends. Defaults to <c>$LUMOAUTH_API_KEY</c>.</summary>
+    public string? ApiKey { get; set; }
+
+    /// <summary>Authenticates with a fixed bearer token, for example a user's token inside one request. For tokens that expire, prefer <see cref="TokenProvider"/>.</summary>
+    public string? AccessToken { get; set; }
+
+    /// <summary>Resolves a bearer token per request. A provider that returns a token wins over the API key; the two are never sent together.</summary>
+    public TokenProvider? TokenProvider { get; set; }
+
+    /// <summary>The per-request timeout. Default: 30 seconds.</summary>
+    public TimeSpan? Timeout { get; set; }
+
+    /// <summary>Bring your own <see cref="System.Net.Http.HttpClient"/> for proxies, custom TLS, resilience handlers or instrumentation. The SDK never disposes it.</summary>
+    public HttpClient? HttpClient { get; set; }
+
+    /// <summary>Trust any TLS certificate. Local development against a self-signed instance only. Ignored when <see cref="HttpClient"/> is set.</summary>
+    public bool SkipCertValidation { get; set; }
+
+    /// <summary>Headers added to every request, such as a tenant or trace header.</summary>
+    public Dictionary<string, string> DefaultHeaders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Replaces the default <c>lumoauth-dotnet/&lt;version&gt;</c> user agent.</summary>
+    public string? UserAgent { get; set; }
+
+    /// <summary>
+    /// Allows building without a credential, for callers that only use unauthenticated endpoints
+    /// (discovery, token grants, <c>UserInfoAsync(token)</c>). Calls that need a credential then fail
+    /// at the server, not at construction.
+    /// </summary>
+    public bool CredentialOptional { get; set; }
+
+    /// <summary>A copy of these options; the client keeps one so later edits to the original do not leak in.</summary>
+    public LumoAuthOptions Clone()
+    {
+        return new LumoAuthOptions
+        {
+            BaseUrl = BaseUrl,
+            OrgId = OrgId,
+            ApiKey = ApiKey,
+            AccessToken = AccessToken,
+            TokenProvider = TokenProvider,
+            Timeout = Timeout,
+            HttpClient = HttpClient,
+            SkipCertValidation = SkipCertValidation,
+            DefaultHeaders = new Dictionary<string, string>(DefaultHeaders, StringComparer.OrdinalIgnoreCase),
+            UserAgent = UserAgent,
+            CredentialOptional = CredentialOptional,
+        };
+    }
+
+    /// <summary>The first non-blank value, or null.</summary>
+    internal static string? FirstNonBlank(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    internal static string? Env(string name) => FirstNonBlank(Environment.GetEnvironmentVariable(name));
+
+    /// <summary>The options with environment fallbacks applied, as a transport config.</summary>
+    internal Internal.HttpTransport.Config ToTransportConfig()
+    {
+        var provider = TokenProvider ?? (string.IsNullOrEmpty(AccessToken) ? null : TokenProviders.Fixed(AccessToken));
+        return new Internal.HttpTransport.Config(
+            FirstNonBlank(BaseUrl, Env(EnvBaseUrl), DefaultBaseUrl),
+            FirstNonBlank(OrgId, Env(EnvOrgId)),
+            FirstNonBlank(ApiKey, Env(EnvApiKey)),
+            provider,
+            Timeout,
+            HttpClient,
+            SkipCertValidation,
+            DefaultHeaders,
+            UserAgent);
+    }
+}

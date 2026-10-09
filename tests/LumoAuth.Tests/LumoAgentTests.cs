@@ -1,0 +1,104 @@
+using LumoAuth.Errors;
+using LumoAuth.Models;
+using LumoAuth.Tests.Support;
+using Xunit;
+using static LumoAuth.Tests.Support.FakeServer;
+
+namespace LumoAuth.Tests;
+
+public class LumoAgentTests
+{
+    private readonly FakeServer _server = new();
+
+    [Fact]
+    public async Task AuthenticatesLazilyCachesAndRefreshesBeforeExpiry()
+    {
+        var issued = 0;
+        _server.On("/orgs/acme/api/v1/oauth/token", _ => Reply.Json(new { access_token = "tok-" + ++issued, expires_in = issued == 1 ? 30 : 3600, scope = "agent:act read" }));
+        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(new { allowed = true }));
+        var agent = _server.NewAgent(configure: o => o.Scopes = new List<string> { "agent:act", "read" });
+        Assert.Empty(_server.Requests);
+
+        Assert.True(await agent.IsAllowedAsync("x"));
+        Assert.Equal("Bearer tok-1", _server.Last.Header("Authorization"));
+        Assert.Equal("agent:act read", _server.Requests[0].Form()["scope"]);
+        Assert.Equal(new[] { "agent:act", "read" }, agent.TokenScopes);
+
+        // expires_in 30s is inside the 60s refresh buffer, so the next call re-authenticates.
+        await agent.IsAllowedAsync("y");
+        Assert.Equal("Bearer tok-2", _server.Last.Header("Authorization"));
+        await agent.IsAllowedAsync("z");
+        Assert.Equal("Bearer tok-2", _server.Last.Header("Authorization"));
+        Assert.Equal(2, issued);
+
+        // Concurrent callers share one token request.
+        _server.Reset();
+        var fresh = _server.NewAgent();
+        _server.On("/orgs/acme/api/v1/oauth/token", _ => { Thread.Sleep(20); return Reply.Json(new { access_token = "shared-" + ++issued, expires_in = 3600 }); });
+        var tokens = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => fresh.GetAccessTokenAsync().AsTask()));
+        Assert.Single(tokens.Distinct());
+        Assert.Single(_server.Requests);
+    }
+
+    [Fact]
+    public async Task CapabilityAndBudgetGuards()
+    {
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "tool:search" }, budget_policy = new { max_tokens_per_day = 100, tokens_used_today = 100 } }));
+        var agent = _server.NewAgent();
+        await agent.RequireCapabilityAsync("tool:search");
+        var denied = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => agent.RequireCapabilityAsync("tool:email"));
+        Assert.Equal(0, denied.StatusCode);
+        Assert.Equal(ErrorCodes.PermissionDenied, denied.Code);
+        var budget = await Assert.ThrowsAsync<LumoAuthBudgetExceededException>(() => agent.CheckBudgetAsync());
+        Assert.Equal(100, budget.Budget.MaxTokensPerDay);
+        // Info is cached: one token request plus one userinfo request.
+        Assert.Equal(2, _server.Requests.Count);
+        await agent.InfoAsync(refresh: true);
+        Assert.Equal(3, _server.Requests.Count);
+    }
+
+    [Fact]
+    public async Task RegisterFillsInTheAgentClientId()
+    {
+        _server.On("/orgs/acme/api/v1/agents/register", Reply.Json(new { agent_id = "a1", client_id = "agent-client" }));
+        var agent = _server.NewAgent();
+        var registration = await agent.RegisterAsync(new RegisterAgentRequest { Name = "Bot" });
+        Assert.Equal("a1", registration.AgentId);
+        Assert.Equal("agent-client", _server.Last.Json().GetProperty("client_id").GetString());
+    }
+
+    [Fact]
+    public async Task IdentityAndMcpToken()
+    {
+        _server.On("/orgs/acme/api/v1/agents/me", Reply.Json(new { identity = new { id = 7 }, capabilities = new[] { "a" } }));
+        var agent = _server.NewAgent();
+        Assert.Equal("7", (await agent.IdentityAsync()).Id);
+        _server.On("/orgs/acme/api/v1/oauth/token", _ => _server.Last.Form().GetValueOrDefault("grant_type") == "client_credentials"
+            ? Reply.Json(new { access_token = "agent-token", expires_in = 3600 })
+            : Reply.Json(new { access_token = "mcp-token", expires_in = 300 }));
+        Assert.Equal("mcp-token", await agent.McpTokenAsync("urn:mcp:x"));
+        Assert.Equal("agent-token", _server.Last.Form()["subject_token"]);
+    }
+
+    [Fact]
+    public void CredentialsAreRequiredAndFallBackToTheEnvironment()
+    {
+        Assert.Throws<LumoAuthConfigException>(() => new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme" }));
+        Environment.SetEnvironmentVariable("AGENT_CLIENT_ID", "env-client");
+        Environment.SetEnvironmentVariable("AGENT_CLIENT_SECRET", "env-secret");
+        Environment.SetEnvironmentVariable("LUMOAUTH_ORG_ID", "env-org");
+        try
+        {
+            var agent = LumoAgent.FromEnvironment();
+            Assert.Equal("env-client", agent.ClientId);
+            Assert.Equal("env-org", agent.OrgId);
+            Assert.Equal(LumoAuthOptions.DefaultBaseUrl, agent.BaseUrl);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AGENT_CLIENT_ID", null);
+            Environment.SetEnvironmentVariable("AGENT_CLIENT_SECRET", null);
+            Environment.SetEnvironmentVariable("LUMOAUTH_ORG_ID", null);
+        }
+    }
+}

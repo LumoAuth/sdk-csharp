@@ -1,0 +1,37 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The contract lives in a sibling repo; check it out so the routes/errors/vector
+      # conformance tests run instead of skipping.
+      - uses: actions/checkout@v4
+        with:
+          repository: LumoAuth/sdk-contract
+          path: ../sdk-contract
+        continue-on-error: true
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet restore
+      - run: dotnet build --no-restore -c Release
+      - run: dotnet test --no-build -c Release --logger "console;verbosity=normal"
+        env:
+          LUMO_SDK_CONTRACT: ${{ github.workspace }}/../sdk-contract
+      - name: Routes.cs is generated from the contract
+        if: hashFiles('../sdk-contract/routes.json') != ''
+        run: |
+          python3 ../sdk-contract/scripts/gen-csharp-routes.py /tmp/Routes.cs
+          diff -u src/LumoAuth/Routes.cs /tmp/Routes.cs
+      - name: Release packages build (nupkg + snupkg)
+        run: dotnet pack LumoAuth.sln --no-build -c Release -o out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nupkg
+          path: out/*.nupkg

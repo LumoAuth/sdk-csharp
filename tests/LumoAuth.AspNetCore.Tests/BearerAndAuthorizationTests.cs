@@ -1,0 +1,136 @@
+using System.Net;
+using Xunit;
+
+namespace LumoAuth.AspNetCore.Tests;
+
+public class BearerAndAuthorizationTests : IAsyncLifetime
+{
+    private TestApp _app = null!;
+
+    public Task InitializeAsync()
+    {
+        _app = new TestApp();
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync() => await _app.DisposeAsync();
+
+    [Fact]
+    public async Task PublicEndpointsNeedNoToken()
+    {
+        using var response = await _app.GetAsync("/public");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(_app.Server.Requests);
+    }
+
+    [Fact]
+    public async Task MissingOrInvalidTokensAre401()
+    {
+        using var missing = await _app.GetAsync("/me");
+        Assert.Equal(HttpStatusCode.Unauthorized, missing.StatusCode);
+        Assert.Equal("Bearer realm=\"LumoAuth\"", missing.Headers.WwwAuthenticate.ToString());
+        using var invalid = await _app.GetAsync("/me", "garbage");
+        Assert.Equal(HttpStatusCode.Unauthorized, invalid.StatusCode);
+    }
+
+    [Fact]
+    public async Task BearerTokensBecomePrincipalsWithRolesAndCapabilities()
+    {
+        using var user = await _app.GetAsync("/me", "user-token");
+        Assert.Equal(HttpStatusCode.OK, user.StatusCode);
+        Assert.Equal("u1|member||ada@acme.com|False", await user.Content.ReadAsStringAsync());
+        using var agent = await _app.GetAsync("/me", "agent-token");
+        Assert.Equal("agent:1||tool:search||True", await agent.Content.ReadAsStringAsync());
+        Assert.Equal("Bearer user-token", _app.Server.Requests[0].Header("Authorization"));
+        Assert.Null(_app.Server.Requests[0].Header("X-API-Key"));
+    }
+
+    [Fact]
+    public async Task RolesWorkWithTheStandardAuthorizeAttribute()
+    {
+        using var admin = await _app.GetAsync("/admin", "admin-token");
+        Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
+        using var member = await _app.GetAsync("/admin", "user-token");
+        Assert.Equal(HttpStatusCode.Forbidden, member.StatusCode);
+    }
+
+    [Fact]
+    public async Task RequirePermissionChecksLiveUnderTheCallersToken()
+    {
+        using var allowed = await _app.GetAsync("/edit", "user-token");
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        var check = _app.Server.Requests.Single(r => r.Path == "/api/v1/authz/check");
+        Assert.Equal("Bearer user-token", check.Header("Authorization"));
+        Assert.Null(check.Header("X-API-Key"));
+        Assert.Equal("document.edit", check.Json().GetProperty("permission").GetString());
+        Assert.False(check.Json().TryGetProperty("user_id", out _));
+
+        using var denied = await _app.GetAsync("/edit", "admin-token");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var anonymous = await _app.GetAsync("/edit");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnyModeAndNamedPolicies()
+    {
+        using var either = await _app.GetAsync("/either", "user-token");
+        Assert.Equal(HttpStatusCode.OK, either.StatusCode);
+        Assert.Equal("/api/v1/authz/check-any", _app.Server.Last.Path);
+        using var publish = await _app.GetAsync("/publish", "user-token");
+        Assert.Equal(HttpStatusCode.Forbidden, publish.StatusCode);
+    }
+
+    [Fact]
+    public async Task RelationAndAbacTemplatesAreFilledFromTheRoute()
+    {
+        using var viewer = await _app.GetAsync("/documents/42", "user-token");
+        Assert.Equal(HttpStatusCode.OK, viewer.StatusCode);
+        Assert.Equal("doc 42", await viewer.Content.ReadAsStringAsync());
+        var relation = _app.Server.Requests.Single(r => r.Path == "/api/v1/authz/zanzibar/check").Json();
+        Assert.Equal("document:42", relation.GetProperty("object").GetString());
+        Assert.Equal("viewer", relation.GetProperty("relation").GetString());
+        Assert.Equal("user:u1", relation.GetProperty("subject").GetString());
+        using var other = await _app.GetAsync("/documents/43", "user-token");
+        Assert.Equal(HttpStatusCode.Forbidden, other.StatusCode);
+
+        using var abac = await _app.GetAsync("/abac/7", "user-token");
+        Assert.Equal(HttpStatusCode.OK, abac.StatusCode);
+        using var abacDenied = await _app.GetAsync("/abac/8", "user-token");
+        Assert.Equal(HttpStatusCode.Forbidden, abacDenied.StatusCode);
+    }
+
+    [Fact]
+    public async Task ILumoAuthorizationRunsAsTheCaller()
+    {
+        using var owner = await _app.GetAsync("/authz/42", "user-token");
+        Assert.Equal(HttpStatusCode.OK, owner.StatusCode);
+        var check = _app.Server.Requests.Single(r => r.Path == "/api/v1/authz/zanzibar/check");
+        Assert.Equal("owner", check.Json().GetProperty("relation").GetString());
+        Assert.Equal("Bearer user-token", check.Header("Authorization"));
+        using var principal = await _app.GetAsync("/principal", "user-token");
+        Assert.Equal("u1|", await principal.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task LumoAuthOutagesDenyRatherThanCrash()
+    {
+        _app.Server.On("/api/v1/authz/check", FakeServer_Reply500());
+        using var response = await _app.GetAsync("/edit", "user-token");
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    private static LumoAuth.Tests.Support.FakeServer.Reply FakeServer_Reply500() => LumoAuth.Tests.Support.FakeServer.Reply.Json(500, new { error = "boom" });
+
+    [Fact]
+    public async Task HealthCheckReportsTheInstance()
+    {
+        using var response = await _app.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Healthy", await response.Content.ReadAsStringAsync());
+        Assert.Equal("/orgs/acme/api/v1/.well-known/openid-configuration", _app.Server.Only.Path);
+        _app.Server.On("/orgs/acme/api/v1/.well-known/openid-configuration", LumoAuth.Tests.Support.FakeServer.Reply.Json(503, new { error = "maintenance" }));
+        using var down = await _app.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, down.StatusCode);
+    }
+}

@@ -1,0 +1,163 @@
+using LumoAuth.AAuth;
+using LumoAuth.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+
+namespace LumoAuth.AspNetCore;
+
+/// <summary>
+/// Registers the LumoAuth SDK with dependency injection.
+/// <code>
+/// builder.Services.AddLumoAuth(builder.Configuration);   // reads the "LumoAuth" section and LUMOAUTH_* variables
+///
+/// builder.Services.AddLumoAuth(options =>
+/// {
+///     options.OrgId = "acme-corp";
+///     options.ApiKey = builder.Configuration["LUMOAUTH_API_KEY"];
+/// });
+/// </code>
+/// What gets registered: a singleton <see cref="LumoAuthClient"/>, a singleton <see cref="LumoAgent"/>
+/// when agent credentials are configured, a singleton <see cref="AAuthClient"/> when an agent
+/// identifier and key are configured, the scoped <see cref="ILumoAuthorization"/> service, and the
+/// authorization policies behind <see cref="RequirePermissionAttribute"/>, <see cref="RequireRelationAttribute"/>
+/// and <see cref="RequireAbacAttribute"/>. Nothing here touches the authentication pipeline; add
+/// <c>AddLumoAuthBearer</c> or <c>AddLumoAuthWebAppAuthentication</c> for that.
+/// </summary>
+public static class LumoAuthServiceCollectionExtensions
+{
+    /// <summary>
+    /// Registers the SDK from configuration: the <c>LumoAuth</c> section of the given root, or the
+    /// section itself when a section is passed. <c>LumoAuth:Agent</c> and <c>LumoAuth:AAuth</c>
+    /// register a <see cref="LumoAgent"/> and an <see cref="AAuthClient"/> when present.
+    /// </summary>
+    public static LumoAuthBuilder AddLumoAuth(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+        var section = Section(configuration);
+        services.Configure<LumoAuthOptions>(section);
+        var builder = AddLumoAuthCore(services);
+        var agent = section.GetSection("Agent");
+        if (agent.Exists() || Environment.GetEnvironmentVariable(LumoAgentOptions.EnvClientId) is { Length: > 0 })
+        {
+            builder.AddAgent(agent);
+        }
+        var aauth = section.GetSection("AAuth");
+        if (aauth.Exists())
+        {
+            builder.AddAAuthClient(aauth);
+        }
+        return builder;
+    }
+
+    /// <summary>Registers the SDK with options set in code; unset members fall back to <c>LUMOAUTH_*</c> environment variables.</summary>
+    public static LumoAuthBuilder AddLumoAuth(this IServiceCollection services, Action<LumoAuthOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configure);
+        services.Configure(configure);
+        return AddLumoAuthCore(services);
+    }
+
+    /// <summary>Registers the SDK configured from environment variables alone.</summary>
+    public static LumoAuthBuilder AddLumoAuth(this IServiceCollection services) => AddLumoAuth(services, _ => { });
+
+    private static LumoAuthBuilder AddLumoAuthCore(IServiceCollection services)
+    {
+        services.AddOptions();
+        services.AddHttpClient(LumoAuthDefaults.HttpClientName);
+        services.AddHttpContextAccessor();
+        services.TryAddSingleton(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<LumoAuthOptions>>().Value.Clone();
+            options.HttpClient ??= ResolveHttpClient(sp, options.SkipCertValidation);
+            return new LumoAuthClient(options);
+        });
+        services.TryAddScoped<ILumoAuthorization, LumoAuthorization>();
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizationHandler, LumoAuthAuthorizationHandler>());
+        services.TryAddSingleton<IAuthorizationPolicyProvider, LumoAuthPolicyProvider>();
+        return new LumoAuthBuilder(services);
+    }
+
+    internal static HttpClient? ResolveHttpClient(IServiceProvider sp, bool skipCertValidation)
+    {
+        // A self-signed development instance needs the SDK's own handler; otherwise the named
+        // client is the hook for resilience handlers, proxies and instrumentation.
+        return skipCertValidation ? null : sp.GetService<IHttpClientFactory>()?.CreateClient(LumoAuthDefaults.HttpClientName);
+    }
+
+    /// <summary>The <c>LumoAuth</c> section of a root configuration, or the configuration itself when it already is that section.</summary>
+    internal static IConfiguration Section(IConfiguration configuration)
+    {
+        var section = configuration.GetSection(LumoAuthDefaults.ConfigurationSection);
+        return section.Exists() ? section : configuration;
+    }
+}
+
+/// <summary>Continues an <c>AddLumoAuth</c> registration with the optional agent clients.</summary>
+public sealed class LumoAuthBuilder
+{
+    internal LumoAuthBuilder(IServiceCollection services)
+    {
+        Services = services;
+    }
+
+    public IServiceCollection Services { get; }
+
+    /// <summary>Registers a singleton <see cref="LumoAgent"/> from the <c>LumoAuth:Agent</c> section (or the <c>AGENT_CLIENT_ID</c> / <c>AGENT_CLIENT_SECRET</c> variables).</summary>
+    public LumoAuthBuilder AddAgent(IConfiguration? section = null)
+    {
+        if (section is not null)
+        {
+            Services.Configure<LumoAgentOptions>(section);
+        }
+        return AddAgent(_ => { });
+    }
+
+    /// <summary>Registers a singleton <see cref="LumoAgent"/> with options set in code.</summary>
+    public LumoAuthBuilder AddAgent(Action<LumoAgentOptions> configure)
+    {
+        Services.Configure(configure);
+        Services.TryAddSingleton(sp =>
+        {
+            var lumo = sp.GetRequiredService<IOptions<LumoAuthOptions>>().Value;
+            var options = sp.GetRequiredService<IOptions<LumoAgentOptions>>().Value;
+            options.BaseUrl ??= lumo.BaseUrl;
+            options.OrgId ??= lumo.OrgId;
+            options.HttpClient ??= LumoAuthServiceCollectionExtensions.ResolveHttpClient(sp, options.SkipCertValidation || lumo.SkipCertValidation);
+            options.SkipCertValidation |= lumo.SkipCertValidation;
+            return new LumoAgent(options);
+        });
+        return this;
+    }
+
+    /// <summary>Registers a singleton <see cref="AAuthClient"/> from the <c>LumoAuth:AAuth</c> section.</summary>
+    public LumoAuthBuilder AddAAuthClient(IConfiguration? section = null)
+    {
+        if (section is not null)
+        {
+            Services.Configure<AAuthClientOptions>(section);
+        }
+        return AddAAuthClient(_ => { });
+    }
+
+    /// <summary>Registers a singleton <see cref="AAuthClient"/> with options set in code.</summary>
+    public LumoAuthBuilder AddAAuthClient(Action<AAuthClientOptions> configure)
+    {
+        Services.Configure(configure);
+        Services.TryAddSingleton(sp =>
+        {
+            var lumo = sp.GetRequiredService<IOptions<LumoAuthOptions>>().Value;
+            var options = sp.GetRequiredService<IOptions<AAuthClientOptions>>().Value;
+            options.BaseUrl ??= lumo.BaseUrl;
+            options.OrgId ??= lumo.OrgId;
+            options.HttpClient ??= LumoAuthServiceCollectionExtensions.ResolveHttpClient(sp, options.SkipCertValidation || lumo.SkipCertValidation);
+            options.SkipCertValidation |= lumo.SkipCertValidation;
+            return new AAuthClient(options);
+        });
+        return this;
+    }
+}

@@ -1,0 +1,162 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace LumoAuth.Models;
+
+/// <summary>
+/// Parameters of an authorization-code redirect.
+/// <code>
+/// new AuthorizationUrlRequest(clientId, "https://app.example.com/callback") { State = state, CodeChallenge = challenge }
+/// </code>
+/// </summary>
+public sealed record AuthorizationUrlRequest(string ClientId, string RedirectUri)
+{
+    public const string DefaultScope = "openid profile email";
+
+    /// <summary>Defaults to <see cref="DefaultScope"/>.</summary>
+    public string? Scope { get; init; }
+
+    /// <summary>The CSRF token echoed back to the redirect URI.</summary>
+    public string? State { get; init; }
+
+    /// <summary>Defaults to "code".</summary>
+    public string? ResponseType { get; init; }
+
+    /// <summary>Enables PKCE; the method defaults to S256.</summary>
+    public string? CodeChallenge { get; init; }
+
+    public string? CodeChallengeMethod { get; init; }
+
+    /// <summary>The OIDC prompt parameter ("consent", "login", "none").</summary>
+    public string? Prompt { get; init; }
+
+    /// <summary>"offline" requests a refresh token.</summary>
+    public string? AccessType { get; init; }
+
+    /// <summary>Arbitrary extra query parameters.</summary>
+    public IReadOnlyDictionary<string, string> Extra { get; init; } = new Dictionary<string, string>();
+}
+
+/// <summary>An authorization-code exchange.</summary>
+/// <param name="Code">the authorization code from the callback. Required.</param>
+/// <param name="RedirectUri">must match the one used to obtain the code. Required.</param>
+/// <param name="ClientId">the OAuth client. Required.</param>
+public sealed record CodeExchangeRequest(string Code, string RedirectUri, string ClientId)
+{
+    /// <summary>Required for confidential clients.</summary>
+    public string? ClientSecret { get; init; }
+
+    /// <summary>The PKCE verifier matching the challenge sent to the authorization endpoint.</summary>
+    public string? CodeVerifier { get; init; }
+}
+
+/// <summary>A refresh-token grant.</summary>
+/// <param name="RefreshToken">the token to redeem. Required.</param>
+/// <param name="ClientId">the OAuth client. Required.</param>
+/// <param name="ClientSecret">required for confidential clients.</param>
+public sealed record RefreshTokenRequest(string RefreshToken, string ClientId, string? ClientSecret = null)
+{
+    /// <summary>Optionally narrows the refreshed token; must be a subset of the original grant.</summary>
+    public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
+}
+
+/// <summary>A token revocation.</summary>
+/// <param name="Token">the access or refresh token to revoke. Required.</param>
+public sealed record RevokeRequest(string Token)
+{
+    public const string HintAccessToken = "access_token";
+    public const string HintRefreshToken = "refresh_token";
+
+    /// <summary>"access_token" or "refresh_token".</summary>
+    public string? TokenTypeHint { get; init; }
+
+    /// <summary>Authenticates the revocation together with the secret.</summary>
+    public string? ClientId { get; init; }
+
+    public string? ClientSecret { get; init; }
+
+    public static RevokeRequest ForRefreshToken(string token, string? clientId, string? clientSecret)
+        => new(token) { TokenTypeHint = HintRefreshToken, ClientId = clientId, ClientSecret = clientSecret };
+}
+
+/// <summary>An RFC 8693 token exchange.</summary>
+/// <param name="SubjectToken">the token representing the principal being acted for. Required.</param>
+public sealed record TokenExchangeRequest(string SubjectToken)
+{
+    /// <summary>The token of the party doing the acting (the agent); set it to build a delegation chain with an <c>act</c> claim.</summary>
+    public string? ActorToken { get; init; }
+
+    /// <summary>Scopes the issued token to one resource (an MCP server id, for instance).</summary>
+    public string? Audience { get; init; }
+
+    /// <summary>Optionally narrows the issued token.</summary>
+    public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
+}
+
+/// <summary>The consent redirect a user follows to let an agent act on their behalf.</summary>
+/// <param name="ClientId">the agent's OAuth client. Required.</param>
+/// <param name="RedirectUri">where consent returns the user. Required.</param>
+public sealed record ConsentUrlRequest(string ClientId, string RedirectUri)
+{
+    public static readonly IReadOnlyList<string> DefaultScopes = new[] { "read:documents" };
+
+    private readonly IReadOnlyList<string> _scopes = DefaultScopes;
+
+    /// <summary>The permissions being requested; defaults to <see cref="DefaultScopes"/>.</summary>
+    public IReadOnlyList<string> Scopes
+    {
+        get => _scopes;
+        init => _scopes = value is { Count: > 0 } ? value : DefaultScopes;
+    }
+
+    /// <summary>The CSRF token echoed back to the redirect URI.</summary>
+    public string? State { get; init; }
+}
+
+/// <summary>An OAuth 2.1 token endpoint response.</summary>
+public sealed record TokenResponse
+{
+    [JsonPropertyName("access_token")] public string AccessToken { get; init; } = "";
+    [JsonPropertyName("refresh_token")] public string? RefreshToken { get; init; }
+    [JsonPropertyName("id_token")] public string? IdToken { get; init; }
+    [JsonPropertyName("token_type")] public string? TokenType { get; init; }
+    [JsonPropertyName("expires_in")] public int ExpiresIn { get; init; }
+    [JsonPropertyName("scope")] public string? Scope { get; init; }
+    [JsonPropertyName("issued_token_type")] public string? IssuedTokenType { get; init; }
+
+    /// <summary>The granted scopes, split on whitespace.</summary>
+    public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);
+}
+
+/// <summary>
+/// An OIDC UserInfo response. Agent principals additionally carry <see cref="Capabilities"/> and
+/// <see cref="BudgetPolicy"/>; every other claim is in <see cref="Raw"/>.
+/// </summary>
+public sealed record UserInfo : IRawPayload<UserInfo>
+{
+    [JsonPropertyName("sub")] public string? Sub { get; init; }
+    [JsonPropertyName("email")] public string? Email { get; init; }
+    [JsonPropertyName("email_verified")] public bool EmailVerified { get; init; }
+    [JsonPropertyName("name")] public string? Name { get; init; }
+    [JsonPropertyName("given_name")] public string? GivenName { get; init; }
+    [JsonPropertyName("family_name")] public string? FamilyName { get; init; }
+    [JsonPropertyName("picture")] public string? Picture { get; init; }
+    [JsonPropertyName("preferred_username")] public string? PreferredUsername { get; init; }
+    [JsonPropertyName("roles")] public IReadOnlyList<string> Roles { get; init; } = Array.Empty<string>();
+    [JsonPropertyName("agent_id")] public string? AgentId { get; init; }
+    [JsonPropertyName("client_id")] public string? ClientId { get; init; }
+    [JsonPropertyName("capabilities")] public IReadOnlyList<string> Capabilities { get; init; } = Array.Empty<string>();
+    [JsonPropertyName("budget_policy")] public AgentBudget? BudgetPolicy { get; init; }
+    [JsonIgnore] public JsonElement Raw { get; init; }
+
+    public UserInfo WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    /// <summary>True for agent principals (the response carries an agent_id).</summary>
+    public bool IsAgent => !string.IsNullOrEmpty(AgentId);
+
+    /// <summary>Any claim by name, including ones not modelled as a property; null when absent.</summary>
+    public JsonElement? Claim(string name)
+    {
+        return Raw.ValueKind == JsonValueKind.Object && Raw.TryGetProperty(name, out var value) ? value : null;
+    }
+}

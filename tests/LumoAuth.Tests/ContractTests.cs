@@ -1,0 +1,101 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using LumoAuth.Errors;
+using LumoAuth.Tests.Support;
+using Xunit;
+
+namespace LumoAuth.Tests;
+
+/// <summary>
+/// Conformance against the cross-SDK contract (<c>../sdk-contract</c>): every registered route
+/// exists in routes.json with the same method; every contract route in a claimed namespace is
+/// registered (or allowlisted); every error code in errors.json has an <see cref="ErrorCodes"/>
+/// constant and a class. Skips when the contract is not checked out next to sdk-csharp.
+/// </summary>
+public class ContractTests
+{
+    private static string Key(string method, string path) => method + " " + Regex.Replace(path, @"\{[^}]+\}", "{}");
+
+    private static bool HasContract => ContractFiles.Dir() is not null;
+
+    [SkippableFact]
+    public void EveryRegisteredRouteIsInTheContract()
+    {
+        Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
+        var known = new Dictionary<string, JsonElement>();
+        foreach (var route in ContractFiles.Load("routes.json").GetProperty("routes").EnumerateArray())
+        {
+            known[Key(route.GetProperty("method").GetString()!, route.GetProperty("path").GetString()!)] = route;
+        }
+        foreach (var (name, route) in Routes.All)
+        {
+            Assert.True(known.ContainsKey(Key(route.Method, route.Path)), $"{name} ({route.Method} {route.Path}) is in routes.json");
+            Assert.Equal(name, known[Key(route.Method, route.Path)].GetProperty("name").GetString());
+        }
+    }
+
+    [SkippableFact]
+    public void EveryClaimedContractRouteIsRegistered()
+    {
+        Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
+        var contract = ContractFiles.Load("routes.json");
+        var me = ContractFiles.Load("features.json").GetProperty("sdks").GetProperty("csharp");
+        var claimed = me.GetProperty("namespaces").EnumerateArray().Select(n => n.GetString()!).ToHashSet();
+        var allowed = me.TryGetProperty("known_missing_routes", out var a) ? a : default;
+        var have = Routes.All.Values.Select(r => Key(r.Method, r.Path)).ToHashSet();
+        foreach (var route in contract.GetProperty("routes").EnumerateArray())
+        {
+            if (!claimed.Contains(route.GetProperty("namespace").GetString()!))
+            {
+                continue;
+            }
+            var name = route.GetProperty("name").GetString()!;
+            var present = have.Contains(Key(route.GetProperty("method").GetString()!, route.GetProperty("path").GetString()!));
+            if (allowed.ValueKind == JsonValueKind.Object && allowed.TryGetProperty(name, out _))
+            {
+                Assert.False(present, $"{name} is listed in known_missing_routes but Routes has it");
+                continue;
+            }
+            Assert.True(present, $"contract route {name} is registered");
+        }
+    }
+
+    [SkippableFact]
+    public void EveryContractErrorCodeHasAConstantAndAClass()
+    {
+        Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
+        var codes = typeof(ErrorCodes).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(f => f.IsLiteral && f.FieldType == typeof(string))
+            .Select(f => (string)f.GetRawConstantValue()!)
+            .ToHashSet();
+        var errors = ContractFiles.Load("errors.json").GetProperty("errors");
+        foreach (var error in errors.EnumerateArray())
+        {
+            Assert.Contains(error.GetProperty("code").GetString()!, codes);
+            Assert.True(error.TryGetProperty("csharp", out var cs), $"{error.GetProperty("name").GetString()} names its C# class");
+            var type = typeof(LumoAuthException).Assembly.GetType("LumoAuth.Errors." + cs.GetString());
+            Assert.True(type is not null, $"LumoAuth.Errors.{cs.GetString()} exists");
+            Assert.True(typeof(LumoAuthException).IsAssignableFrom(type), $"{cs.GetString()} extends LumoAuthException");
+        }
+        Assert.Equal(errors.GetArrayLength(), codes.Count);
+    }
+
+    [SkippableFact]
+    public void SdkVersionMatchesFeatures()
+    {
+        Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
+        var me = ContractFiles.Load("features.json").GetProperty("sdks").GetProperty("csharp");
+        Assert.Equal(me.GetProperty("version").GetString(), SdkVersion.Version);
+    }
+
+    [SkippableFact]
+    public void RoutesFileIsCurrent()
+    {
+        Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
+        var contract = ContractFiles.Load("routes.json").GetProperty("routes").EnumerateArray()
+            .Select(r => (r.GetProperty("name").GetString()!, r.GetProperty("method").GetString()!, r.GetProperty("path").GetString()!))
+            .OrderBy(r => r.Item1, StringComparer.Ordinal).ToArray();
+        var registry = Routes.All.Select(kv => (kv.Key, kv.Value.Method, kv.Value.Path)).OrderBy(r => r.Key, StringComparer.Ordinal).ToArray();
+        Assert.Equal(contract, registry);
+    }
+}

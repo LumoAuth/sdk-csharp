@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>LumoAuth</PackageId>
+    <AssemblyName>LumoAuth</AssemblyName>
+    <RootNamespace>LumoAuth</RootNamespace>
+    <Title>LumoAuth SDK</Title>
+    <Description>The official LumoAuth SDK for .NET: RBAC, Zanzibar and ABAC authorization checks, OAuth 2.1 / OIDC sign-in, AI-agent identity (approvals, Just-in-Time permissions, delegation) and AAuth RFC 9421 request signing. Add LumoAuth.AspNetCore for ASP.NET Core integration.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Ed25519 is not in the BCL; BouncyCastle supplies it (and nothing else is used from it). -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.5.1" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <InternalsVisibleTo Include="LumoAuth.Tests" />
+    <InternalsVisibleTo Include="LumoAuth.AspNetCore" />
+  </ItemGroup>
+
+</Project>

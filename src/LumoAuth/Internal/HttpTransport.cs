@@ -1,0 +1,448 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using LumoAuth.Errors;
+
+namespace LumoAuth.Internal;
+
+/// <summary>
+/// The transport shared by every resource namespace. It
+/// <list type="bullet">
+///   <item>injects credentials: a <see cref="TokenProvider"/> yields a bearer token
+///     (<c>Authorization: Bearer ...</c>), an API key is sent as <c>X-API-Key</c>. The two are never
+///     sent together, since the server rejects ambiguous credentials;</item>
+///   <item>maps error statuses onto the exception taxonomy, reading
+///     <c>error / code / error_description / message</c> out of JSON bodies;</item>
+///   <item>wraps transport failures in <see cref="LumoAuthNetworkException"/>;</item>
+///   <item>decodes successful JSON responses.</item>
+/// </list>
+/// Internal: obtain one through <see cref="LumoAuthClient.Transport"/>.
+/// </summary>
+public sealed class HttpTransport
+{
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>Everything a transport needs; null members take their defaults.</summary>
+    public sealed record Config(
+        string? BaseUrl,
+        string? OrgId,
+        string? ApiKey,
+        TokenProvider? TokenProvider,
+        TimeSpan? Timeout,
+        HttpClient? HttpClient,
+        bool SkipCertValidation,
+        IReadOnlyDictionary<string, string>? Headers,
+        string? UserAgent);
+
+    private readonly string? _orgId;
+    private readonly string? _apiKey;
+    private readonly TokenProvider? _tokenProvider;
+    private readonly IReadOnlyDictionary<string, string> _headers;
+    private readonly string _userAgent;
+
+    public HttpTransport(Config config)
+    {
+        if (string.IsNullOrWhiteSpace(config.BaseUrl))
+        {
+            throw new LumoAuthConfigException("a base URL is required");
+        }
+        BaseUrl = config.BaseUrl.Trim().TrimEnd('/');
+        _orgId = EmptyToNull(config.OrgId);
+        _apiKey = EmptyToNull(config.ApiKey);
+        _tokenProvider = config.TokenProvider;
+        Timeout = config.Timeout is { } t && t > TimeSpan.Zero ? t : DefaultTimeout;
+        _headers = config.Headers is null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string>(config.Headers, StringComparer.OrdinalIgnoreCase);
+        _userAgent = string.IsNullOrWhiteSpace(config.UserAgent) ? SdkVersion.UserAgent : config.UserAgent;
+        HttpClient = config.HttpClient ?? BuildClient(config.SkipCertValidation);
+        OwnsHttpClient = config.HttpClient is null;
+    }
+
+    private static HttpClient BuildClient(bool skipCertValidation)
+    {
+        // PooledConnectionLifetime lets a long-lived client pick up DNS changes, the
+        // documented pattern for singletons that are not managed by IHttpClientFactory.
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            AutomaticDecompression = DecompressionMethods.All,
+        };
+        if (skipCertValidation)
+        {
+            // Local development only.
+            handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
+        }
+        return new HttpClient(handler, disposeHandler: true) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+    }
+
+    // ── Accessors ─────────────────────────────────────────────────────
+
+    public string BaseUrl { get; }
+
+    public string? OrgId => _orgId;
+
+    public string? ApiKey => _apiKey;
+
+    public HttpClient HttpClient { get; }
+
+    /// <summary>Whether the transport created its own <see cref="HttpClient"/> (and so may dispose it).</summary>
+    public bool OwnsHttpClient { get; }
+
+    public TimeSpan Timeout { get; }
+
+    /// <summary>The current bearer token from the provider, or null when there is none.</summary>
+    public async ValueTask<string?> GetBearerTokenAsync(CancellationToken cancellationToken = default)
+    {
+        if (_tokenProvider is null)
+        {
+            return null;
+        }
+        var token = await _tokenProvider(cancellationToken).ConfigureAwait(false);
+        return string.IsNullOrEmpty(token) ? null : token;
+    }
+
+    // ── Route resolution ──────────────────────────────────────────────
+
+    /// <summary>Resolves a route name plus params to a concrete method and path, filling <c>{orgId}</c> from the client.</summary>
+    public Routes.Route Resolve(string routeName, IReadOnlyDictionary<string, string>? parameters = null)
+    {
+        var route = Routes.Get(routeName);
+        var filled = parameters is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(parameters, StringComparer.Ordinal);
+        if (route.Path.Contains("{orgId}", StringComparison.Ordinal)
+            && (!filled.TryGetValue("orgId", out var org) || string.IsNullOrWhiteSpace(org)))
+        {
+            if (_orgId is null)
+            {
+                throw new LumoAuthConfigException(
+                    $"org ID is required for \"{routeName}\" - pass OrgId in the options or set LUMOAUTH_ORG_ID");
+            }
+            filled["orgId"] = _orgId;
+        }
+        return new Routes.Route(route.Method, Routes.BuildPath(route.Path, filled));
+    }
+
+    /// <summary>Prefixes a path with the org-scoped API base.</summary>
+    public string OrgPath(string path)
+    {
+        if (_orgId is null)
+        {
+            throw new LumoAuthConfigException(
+                "org ID is required for this call - pass OrgId in the options or set LUMOAUTH_ORG_ID");
+        }
+        return Routes.BuildPath(Routes.OrgScopedPrefix, new Dictionary<string, string> { ["orgId"] = _orgId }) + path;
+    }
+
+    // ── Calls ─────────────────────────────────────────────────────────
+
+    /// <summary>Invokes a registry route and decodes the response into <typeparamref name="T"/> (null for no body).</summary>
+    public async Task<T?> CallAsync<T>(string routeName, IReadOnlyDictionary<string, string>? parameters, ApiRequest? request, CancellationToken cancellationToken) where T : class
+    {
+        var route = Resolve(routeName, parameters);
+        return await SendAsync<T>(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Invokes a registry route and returns the decoded JSON element (null for an empty body).</summary>
+    public async Task<JsonElement?> CallElementAsync(string routeName, IReadOnlyDictionary<string, string>? parameters, ApiRequest? request, CancellationToken cancellationToken)
+    {
+        var route = Resolve(routeName, parameters);
+        return await SendElementAsync(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends to a path (joined to the base URL) or an absolute URL and decodes the response.</summary>
+    public async Task<T?> SendAsync<T>(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken) where T : class
+    {
+        var element = await SendElementAsync(method, pathOrUrl, request, cancellationToken).ConfigureAwait(false);
+        return Json.Convert<T>(element, pathOrUrl);
+    }
+
+    /// <summary>Sends and returns the decoded JSON element, mapping non-2xx statuses to exceptions.</summary>
+    public async Task<JsonElement?> SendElementAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
+    {
+        using var response = await SendRawAsync(method, pathOrUrl, request, cancellationToken).ConfigureAwait(false);
+        var body = await ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
+        var status = (int)response.StatusCode;
+        if (status is < 200 or >= 300)
+        {
+            throw ErrorFromResponse(response, body);
+        }
+        if (status == 204 || IsBlank(body))
+        {
+            return null;
+        }
+        return Json.Parse(body, pathOrUrl);
+    }
+
+    /// <summary>
+    /// Performs the request and returns the response untouched: transport failures are wrapped,
+    /// HTTP statuses are not interpreted. The caller disposes the response.
+    /// </summary>
+    public async Task<HttpResponseMessage> SendRawAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
+    {
+        var req = request ?? ApiRequest.Empty();
+        var target = pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                     || pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? pathOrUrl
+            : BaseUrl + pathOrUrl;
+        if (req.QueryParams.Count > 0)
+        {
+            target += (target.Contains('?', StringComparison.Ordinal) ? "&" : "?")
+                      + FormEncode(req.QueryParams.Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)));
+        }
+
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri))
+        {
+            throw new LumoAuthValidationException($"could not build the request for {target}");
+        }
+
+        using var message = new HttpRequestMessage(new HttpMethod(method.ToUpperInvariant()), uri);
+        string? contentType = null;
+        if (req.FormBody is not null)
+        {
+            message.Content = new StringContent(FormEncode(req.FormBody), Encoding.UTF8, "application/x-www-form-urlencoded");
+            contentType = "application/x-www-form-urlencoded";
+        }
+        else if (req.RawBody is not null)
+        {
+            message.Content = new ByteArrayContent(req.RawBody);
+            message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            contentType = "application/json";
+        }
+        else if (req.HasJsonBody)
+        {
+            message.Content = new ByteArrayContent(Json.Encode(req.JsonBody));
+            message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            contentType = "application/json";
+        }
+
+        message.Headers.TryAddWithoutValidation("Accept", "application/json");
+        message.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
+
+        var merged = new Dictionary<string, string>(_headers, StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in req.HeaderValues)
+        {
+            merged[name] = value;
+        }
+        foreach (var (name, value) in merged)
+        {
+            if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+            {
+                if (contentType is null && message.Content is not null)
+                {
+                    message.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(value);
+                }
+                else if (contentType is not null && message.Content is not null
+                         && !value.Equals(contentType, StringComparison.OrdinalIgnoreCase))
+                {
+                    // A caller-supplied type for a raw body (AAuth signs the declared type).
+                    message.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(value);
+                }
+                continue;
+            }
+            SetHeader(message, name, value);
+        }
+        await InjectCredentialsAsync(message, merged, req, cancellationToken).ConfigureAwait(false);
+
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(req.TimeoutOverride ?? Timeout);
+        try
+        {
+            return await HttpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new LumoAuthNetworkException($"request to {target} timed out after {(req.TimeoutOverride ?? Timeout).TotalSeconds:0.#}s", e);
+        }
+        catch (HttpRequestException e)
+        {
+            throw new LumoAuthNetworkException($"request to {target} failed: {e.Message}", e);
+        }
+    }
+
+    private static void SetHeader(HttpRequestMessage message, string name, string value)
+    {
+        message.Headers.Remove(name);
+        if (!message.Headers.TryAddWithoutValidation(name, value) && message.Content is not null)
+        {
+            message.Content.Headers.Remove(name);
+            message.Content.Headers.TryAddWithoutValidation(name, value);
+        }
+    }
+
+    /// <summary>Adds exactly one credential header, unless the caller supplied one or asked for none.</summary>
+    private async ValueTask InjectCredentialsAsync(HttpRequestMessage message, Dictionary<string, string> present, ApiRequest req, CancellationToken cancellationToken)
+    {
+        if (req.IsNoAuth || present.ContainsKey("Authorization") || present.ContainsKey("X-API-Key"))
+        {
+            return;
+        }
+        var bearer = await GetBearerTokenAsync(cancellationToken).ConfigureAwait(false);
+        if (bearer is not null)
+        {
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            return;
+        }
+        if (_apiKey is not null)
+        {
+            // API keys travel in X-API-Key, leaving Authorization free for bearer tokens.
+            // Sending both is a server-side error.
+            message.Headers.TryAddWithoutValidation("X-API-Key", _apiKey);
+        }
+    }
+
+    /// <summary>Reads the whole body, wrapping transport failures mid-stream.</summary>
+    public static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (HttpRequestException e)
+        {
+            throw new LumoAuthNetworkException($"reading the response from {response.RequestMessage?.RequestUri} failed: {e.Message}", e);
+        }
+        catch (IOException e)
+        {
+            throw new LumoAuthNetworkException($"reading the response from {response.RequestMessage?.RequestUri} failed: {e.Message}", e);
+        }
+    }
+
+    // ── Error mapping ─────────────────────────────────────────────────
+
+    /// <summary>Builds the typed exception for a non-2xx response whose body has been read.</summary>
+    public static LumoAuthApiException ErrorFromResponse(HttpResponseMessage response, byte[] body)
+    {
+        var status = (int)response.StatusCode;
+        var parsed = ParseBody(body);
+        var message = $"HTTP {status} {ReasonPhrase(status)}".TrimEnd();
+        string? code = null;
+        if (parsed is { ValueKind: JsonValueKind.Object })
+        {
+            foreach (var key in new[] { "error_description", "message", "detail", "error" })
+            {
+                var text = Json.GetString(parsed, key);
+                if (text is not null)
+                {
+                    message = text;
+                    break;
+                }
+            }
+            foreach (var key in new[] { "code", "error" })
+            {
+                var text = Json.GetString(parsed, key);
+                if (text is not null)
+                {
+                    code = text;
+                    break;
+                }
+            }
+        }
+        else if (parsed is { ValueKind: JsonValueKind.String } text && !string.IsNullOrWhiteSpace(text.GetString()))
+        {
+            var trimmed = text.GetString()!.Trim();
+            if (trimmed.Length > 500)
+            {
+                trimmed = trimmed[..500];
+            }
+            message = $"HTTP {status} - {trimmed}";
+        }
+        TimeSpan? retryAfter = status == 429 ? ParseRetryAfter(response.Headers.RetryAfter) : null;
+        return LumoAuthApiException.Create(status, code, message, parsed, retryAfter);
+    }
+
+    /// <summary>Decodes a body: a JSON element when it parses, a string element otherwise, null when empty.</summary>
+    internal static JsonElement? ParseBody(byte[] body)
+    {
+        if (IsBlank(body))
+        {
+            return null;
+        }
+        // Try JSON regardless of Content-Type; some endpoints omit it.
+        var node = Json.TryParse(body);
+        if (node is { } element && element.ValueKind != JsonValueKind.Undefined)
+        {
+            return element;
+        }
+        return Json.ToElement(Encoding.UTF8.GetString(body));
+    }
+
+    /// <summary>Reads Retry-After as delay-seconds or an HTTP date.</summary>
+    internal static TimeSpan? ParseRetryAfter(RetryConditionHeaderValue? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+        if (value.Delta is { } delta)
+        {
+            return delta < TimeSpan.Zero ? null : delta;
+        }
+        if (value.Date is { } date)
+        {
+            var delay = date - DateTimeOffset.UtcNow;
+            return delay < TimeSpan.Zero ? null : delay;
+        }
+        return null;
+    }
+
+    /// <summary>Reads a raw Retry-After header value (delay-seconds, fractional seconds, or an HTTP date).</summary>
+    internal static TimeSpan? ParseRetryAfter(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+        var trimmed = value.Trim();
+        if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+        {
+            return seconds < 0 ? null : TimeSpan.FromMilliseconds(seconds * 1000);
+        }
+        return RetryConditionHeaderValue.TryParse(trimmed, out var header) ? ParseRetryAfter(header) : null;
+    }
+
+    internal static string ReasonPhrase(int status) => status switch
+    {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        410 => "Gone",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    };
+
+    // ── Helpers ───────────────────────────────────────────────────────
+
+    public static string FormEncode(IEnumerable<KeyValuePair<string, string?>> values)
+    {
+        return string.Join("&", values
+            .Where(pair => pair.Value is not null)
+            .Select(pair => Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value!)));
+    }
+
+    internal static string? EmptyToNull(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+    internal static bool IsBlank(byte[] body)
+    {
+        foreach (var b in body)
+        {
+            if (b is not ((byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t'))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}

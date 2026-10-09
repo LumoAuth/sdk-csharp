@@ -1,0 +1,48 @@
+<Project>
+
+  <!-- Settings shared by every project in the repository. The package version is set once, here. -->
+  <PropertyGroup>
+    <LumoAuthVersion>1.0.0</LumoAuthVersion>
+    <Version>$(LumoAuthVersion)</Version>
+
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <Deterministic>true</Deterministic>
+    <!-- CS1591: every public type is documented; self-explanatory members (constructors, trivial accessors) are not required to be. -->
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+
+    <Authors>LumoAuth</Authors>
+    <Company>LumoAuth LLC</Company>
+    <Copyright>Copyright (c) 2026 LumoAuth LLC</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lumoauth/sdk-csharp</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lumoauth/sdk-csharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>lumoauth;auth;authorization;oauth;oidc;rbac;abac;zanzibar;agents;mcp;aauth</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon></PackageIcon>
+    <NeutralLanguage>en</NeutralLanguage>
+  </PropertyGroup>
+
+  <!-- Library projects: XML docs, symbols and source link for a good NuGet experience. -->
+  <PropertyGroup Condition="'$(IsPackable)' != 'false' and !$(MSBuildProjectName.EndsWith('.Tests'))">
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);CS1591;CA1707;CA2007;xUnit1004</NoWarn>
+  </PropertyGroup>
+
+</Project>

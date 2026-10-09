@@ -1,0 +1,126 @@
+using LumoAuth.Errors;
+using LumoAuth.Internal;
+using LumoAuth.Models;
+
+namespace LumoAuth.Resources;
+
+/// <summary>
+/// RBAC permission checks for the authenticated principal: single checks, bulk checks, logical
+/// combinations, and listing.
+/// <para>The endpoints infer the organization from the credential, so this namespace works
+/// without an org ID.</para>
+/// <code>
+/// bool ok = await lumo.Permissions.CheckAsync("document.edit");
+/// bool ok = await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser(userId));
+/// </code>
+/// </summary>
+public sealed class PermissionsResource
+{
+    private readonly HttpTransport _http;
+
+    public PermissionsResource(HttpTransport http)
+    {
+        _http = http;
+    }
+
+    /// <summary>Whether the principal holds a permission.</summary>
+    public async Task<bool> CheckAsync(string permission, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return (await CheckDetailedAsync(permission, options, cancellationToken).ConfigureAwait(false)).Allowed;
+    }
+
+    /// <summary><see cref="CheckAsync"/> with the full response: the slug, the principal evaluated, the context echoed back.</summary>
+    public async Task<PermissionCheck> CheckDetailedAsync(string permission, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(permission))
+        {
+            throw new LumoAuthValidationException("a permission slug is required");
+        }
+        var body = CheckBody(options);
+        body["permission"] = permission;
+        return await _http.CallAsync<PermissionCheck>(Routes.PermissionsCheck, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
+               ?? throw new LumoAuthValidationException("the permission check returned no body");
+    }
+
+    /// <summary>Evaluates many permissions in one round trip; one decision per requested slug.</summary>
+    public async Task<PermissionBulkCheck> CheckBulkAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        var slugs = RequirePermissions(permissions);
+        var body = CheckBody(options);
+        body["permissions"] = slugs;
+        return await _http.CallAsync<PermissionBulkCheck>(Routes.PermissionsCheckBulk, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
+               ?? throw new LumoAuthValidationException("the bulk permission check returned no body");
+    }
+
+    /// <summary>Whether the principal holds at least one of the permissions (logical OR).</summary>
+    public async Task<bool> CheckAnyAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return (await CheckAnyDetailedAsync(permissions, options, cancellationToken).ConfigureAwait(false)).Allowed;
+    }
+
+    public Task<PermissionMultiCheck> CheckAnyDetailedAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return MultiCheckAsync(Routes.PermissionsCheckAny, permissions, options, cancellationToken);
+    }
+
+    /// <summary>Whether the principal holds every one of the permissions (logical AND).</summary>
+    public async Task<bool> CheckAllAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return (await CheckAllDetailedAsync(permissions, options, cancellationToken).ConfigureAwait(false)).Allowed;
+    }
+
+    public Task<PermissionMultiCheck> CheckAllDetailedAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        return MultiCheckAsync(Routes.PermissionsCheckAll, permissions, options, cancellationToken);
+    }
+
+    /// <summary>Every permission granted to the authenticated principal.</summary>
+    public async Task<PermissionList> ListAsync(CancellationToken cancellationToken = default)
+    {
+        return await _http.CallAsync<PermissionList>(Routes.PermissionsList, null, null, cancellationToken).ConfigureAwait(false)
+               ?? new PermissionList();
+    }
+
+    /// <summary>Just the permission slugs granted to the principal.</summary>
+    public async Task<IReadOnlyList<string>> ListSlugsAsync(CancellationToken cancellationToken = default)
+    {
+        return (await ListAsync(cancellationToken).ConfigureAwait(false)).Slugs;
+    }
+
+    private async Task<PermissionMultiCheck> MultiCheckAsync(string route, IEnumerable<string> permissions, CheckOptions? options, CancellationToken cancellationToken)
+    {
+        var slugs = RequirePermissions(permissions);
+        var body = CheckBody(options);
+        body["permissions"] = slugs;
+        return await _http.CallAsync<PermissionMultiCheck>(route, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
+               ?? throw new LumoAuthValidationException("the permission check returned no body");
+    }
+
+    private static string[] RequirePermissions(IEnumerable<string>? permissions)
+    {
+        var slugs = permissions?.ToArray() ?? Array.Empty<string>();
+        if (slugs.Length == 0)
+        {
+            throw new LumoAuthValidationException("at least one permission is required");
+        }
+        return slugs;
+    }
+
+    private static Dictionary<string, object?> CheckBody(CheckOptions? options)
+    {
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (options is null)
+        {
+            return body;
+        }
+        if (options.Context is not null)
+        {
+            body["context"] = options.Context;
+        }
+        if (!string.IsNullOrWhiteSpace(options.UserId))
+        {
+            body["user_id"] = options.UserId;
+        }
+        return body;
+    }
+}
