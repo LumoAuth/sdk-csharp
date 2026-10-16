@@ -322,6 +322,8 @@ if (grant.IsApproved)
 
 Chain of agency over RFC 8693 token exchange. The user consents once; the agent then holds a token that says who it is *and* who it acts for, and can hand a narrower token to a sub-agent.
 
+The lower-level `lumo.Auth.TokenExchangeAsync(new TokenExchangeRequest(...))` declares what it exchanges through `SubjectTokenType` / `ActorTokenType`: `AuthResource.TokenTypeAccessToken` (the default), `TokenTypeJwt` (an at+jwt access token or an external workload JWT), `TokenTypeIdToken` (an OpenID Connect ID token) or `TokenTypeRefreshToken`. The server refuses a token that does not match its declared type.
+
 ```csharp
 var chain = new DelegationChain(agent, "https://agent.example.com/callback");
 

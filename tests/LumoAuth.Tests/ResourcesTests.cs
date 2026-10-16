@@ -237,8 +237,15 @@ public class ResourcesTests
         await lumo.Auth.TokenExchangeAsync(new TokenExchangeRequest("subj") { ActorToken = "act", Audience = "urn:mcp:x", Scopes = new[] { "read" } });
         form = _server.Last.Form();
         Assert.Equal(AuthResource.GrantTypeTokenExchange, form["grant_type"]);
+        Assert.Equal(AuthResource.TokenTypeAccessToken, form["subject_token_type"]);
         Assert.Equal(AuthResource.TokenTypeAccessToken, form["actor_token_type"]);
         Assert.Equal("urn:mcp:x", form["audience"]);
+
+        // An ID token (or workload JWT) is declared as such; the actor default stays access_token.
+        await lumo.Auth.TokenExchangeAsync(new TokenExchangeRequest("idt") { SubjectTokenType = AuthResource.TokenTypeIdToken, ActorToken = "act" });
+        form = _server.Last.Form();
+        Assert.Equal(AuthResource.TokenTypeIdToken, form["subject_token_type"]);
+        Assert.Equal(AuthResource.TokenTypeAccessToken, form["actor_token_type"]);
 
         _server.On("/orgs/acme/api/v1/oauth/token", Reply.Json(new { token_type = "Bearer" }));
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Auth.ClientCredentialsAsync("c", "s"));

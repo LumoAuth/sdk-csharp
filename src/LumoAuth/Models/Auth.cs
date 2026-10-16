@@ -91,6 +91,16 @@ public sealed record TokenExchangeRequest(string SubjectToken)
 
     /// <summary>Optionally narrows the issued token.</summary>
     public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// What <see cref="SubjectToken"/> is: <see cref="Resources.AuthResource.TokenTypeAccessToken"/> (the default),
+    /// <see cref="Resources.AuthResource.TokenTypeJwt"/>, <see cref="Resources.AuthResource.TokenTypeIdToken"/> or
+    /// <see cref="Resources.AuthResource.TokenTypeRefreshToken"/>. The server refuses a token that does not match its declared type.
+    /// </summary>
+    public string? SubjectTokenType { get; init; }
+
+    /// <summary>What <see cref="ActorToken"/> is; defaults to an access token.</summary>
+    public string? ActorTokenType { get; init; }
 }
 
 /// <summary>The consent redirect a user follows to let an agent act on their behalf.</summary>

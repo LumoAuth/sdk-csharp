@@ -11,7 +11,14 @@ namespace LumoAuth.Resources;
 public sealed class AuthResource
 {
     public const string GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange";
+    /// <summary>RFC 8693 token type: an opaque or at+jwt access token issued by the organization (the default).</summary>
     public const string TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token";
+    /// <summary>RFC 8693 token type: an at+jwt access token, or an external workload identity token presented by a registered agent.</summary>
+    public const string TokenTypeJwt = "urn:ietf:params:oauth:token-type:jwt";
+    /// <summary>RFC 8693 token type: an OpenID Connect ID token issued by the organization to the exchanging client.</summary>
+    public const string TokenTypeIdToken = "urn:ietf:params:oauth:token-type:id_token";
+    /// <summary>RFC 8693 token type: a refresh token issued to the exchanging client.</summary>
+    public const string TokenTypeRefreshToken = "urn:ietf:params:oauth:token-type:refresh_token";
 
     private readonly HttpTransport _http;
 
@@ -140,12 +147,12 @@ public sealed class AuthResource
         {
             ["grant_type"] = GrantTypeTokenExchange,
             ["subject_token"] = request.SubjectToken,
-            ["subject_token_type"] = TokenTypeAccessToken,
+            ["subject_token_type"] = string.IsNullOrWhiteSpace(request.SubjectTokenType) ? TokenTypeAccessToken : request.SubjectTokenType,
         };
         if (!string.IsNullOrWhiteSpace(request.ActorToken))
         {
             form["actor_token"] = request.ActorToken;
-            form["actor_token_type"] = TokenTypeAccessToken;
+            form["actor_token_type"] = string.IsNullOrWhiteSpace(request.ActorTokenType) ? TokenTypeAccessToken : request.ActorTokenType;
         }
         PutIfPresent(form, "audience", request.Audience);
         if (request.Scopes.Count > 0)
