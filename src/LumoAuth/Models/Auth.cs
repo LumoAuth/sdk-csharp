@@ -86,8 +86,17 @@ public sealed record TokenExchangeRequest(string SubjectToken)
     /// <summary>The token of the party doing the acting (the agent); set it to build a delegation chain with an <c>act</c> claim.</summary>
     public string? ActorToken { get; init; }
 
-    /// <summary>Scopes the issued token to one resource (an MCP server id, for instance).</summary>
+    /// <summary>
+    /// Sent as the RFC 8693 <c>audience</c> parameter. LumoAuth binds the issued token's <c>aud</c> from
+    /// <see cref="Resource"/>, not from this.
+    /// </summary>
     public string? Audience { get; init; }
+
+    /// <summary>
+    /// The RFC 8707 resource indicator: the absolute https URL of the API the issued token is for. It becomes
+    /// the token's <c>aud</c>; without it an agent on-behalf-of token is bound to the acting agent's id.
+    /// </summary>
+    public string? Resource { get; init; }
 
     /// <summary>Optionally narrows the issued token.</summary>
     public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
@@ -95,7 +104,8 @@ public sealed record TokenExchangeRequest(string SubjectToken)
     /// <summary>
     /// What <see cref="SubjectToken"/> is: <see cref="Resources.AuthResource.TokenTypeAccessToken"/> (the default),
     /// <see cref="Resources.AuthResource.TokenTypeJwt"/>, <see cref="Resources.AuthResource.TokenTypeIdToken"/> or
-    /// <see cref="Resources.AuthResource.TokenTypeRefreshToken"/>. The server refuses a token that does not match its declared type.
+    /// <see cref="Resources.AuthResource.TokenTypeRefreshToken"/>. The server refuses a token that does not match its declared type,
+    /// and never accepts a refresh token as the subject when an agent acts on a user's behalf.
     /// </summary>
     public string? SubjectTokenType { get; init; }
 

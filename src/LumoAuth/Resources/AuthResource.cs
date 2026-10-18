@@ -17,7 +17,10 @@ public sealed class AuthResource
     public const string TokenTypeJwt = "urn:ietf:params:oauth:token-type:jwt";
     /// <summary>RFC 8693 token type: an OpenID Connect ID token issued by the organization to the exchanging client.</summary>
     public const string TokenTypeIdToken = "urn:ietf:params:oauth:token-type:id_token";
-    /// <summary>RFC 8693 token type: a refresh token issued to the exchanging client.</summary>
+    /// <summary>
+    /// RFC 8693 token type: a refresh token issued to the exchanging client. Refused as the subject when an agent
+    /// acts on a user's behalf (the actor token is an agent access token): 400 invalid_request.
+    /// </summary>
     public const string TokenTypeRefreshToken = "urn:ietf:params:oauth:token-type:refresh_token";
 
     private readonly HttpTransport _http;
@@ -155,6 +158,7 @@ public sealed class AuthResource
             form["actor_token_type"] = string.IsNullOrWhiteSpace(request.ActorTokenType) ? TokenTypeAccessToken : request.ActorTokenType;
         }
         PutIfPresent(form, "audience", request.Audience);
+        PutIfPresent(form, "resource", request.Resource);
         if (request.Scopes.Count > 0)
         {
             form["scope"] = ModelHelpers.JoinScopes(request.Scopes);

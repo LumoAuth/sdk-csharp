@@ -246,6 +246,13 @@ public class ResourcesTests
         form = _server.Last.Form();
         Assert.Equal(AuthResource.TokenTypeIdToken, form["subject_token_type"]);
         Assert.Equal(AuthResource.TokenTypeAccessToken, form["actor_token_type"]);
+        Assert.False(form.ContainsKey("resource"));
+
+        // The RFC 8707 resource indicator binds the delegated token's aud.
+        await lumo.Delegation.ExchangeForResourceAsync("subj", "act", "https://api.example.com", new[] { "read" });
+        form = _server.Last.Form();
+        Assert.Equal("https://api.example.com", form["resource"]);
+        Assert.Equal("read", form["scope"]);
 
         _server.On("/orgs/acme/api/v1/oauth/token", Reply.Json(new { token_type = "Bearer" }));
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Auth.ClientCredentialsAsync("c", "s"));

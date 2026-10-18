@@ -45,9 +45,17 @@ public sealed class DelegationResource
 
     /// <summary>
     /// Combines a subject token (the user) with an actor token (the agent) into a delegated token
-    /// whose <c>act</c> claim records the chain.
+    /// whose <c>act</c> claim records the chain. The token is bound to the acting agent; use
+    /// <see cref="ExchangeForResourceAsync"/> to bind it to the API it will be sent to.
     /// </summary>
     public Task<TokenResponse> ExchangeAsync(string subjectToken, string actorToken, IEnumerable<string>? scopes = null, CancellationToken cancellationToken = default)
+        => ExchangeForResourceAsync(subjectToken, actorToken, null, scopes, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ExchangeAsync"/> with an RFC 8707 resource indicator: the https URL in
+    /// <paramref name="resource"/> becomes the delegated token's <c>aud</c>.
+    /// </summary>
+    public Task<TokenResponse> ExchangeForResourceAsync(string subjectToken, string actorToken, string? resource, IEnumerable<string>? scopes = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(subjectToken))
         {
@@ -60,6 +68,7 @@ public sealed class DelegationResource
         return _auth.TokenExchangeAsync(new TokenExchangeRequest(subjectToken)
         {
             ActorToken = actorToken,
+            Resource = resource,
             Scopes = scopes?.ToArray() ?? Array.Empty<string>(),
         }, cancellationToken);
     }

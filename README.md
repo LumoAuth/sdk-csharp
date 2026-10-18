@@ -159,7 +159,9 @@ bool related = await lumo.Zanzibar.CheckAsync("folder:q4", "member", "group:fina
 ZanzibarUsersetNode tree = await lumo.Zanzibar.ExpandAsync("document:readme", "viewer");
 
 // ABAC: does policy allow this action given attributes and context?
-AbacDecision decision = await lumo.Abac.CheckAsync(new AbacCheck("document", "read", "doc-123") { Context = new { ip = clientIp } });
+// ip / userAgent / requestMethod / requestPath describe the request LumoAuth received;
+// forward the end user's values under "pep" (policies read pep.ip).
+AbacDecision decision = await lumo.Abac.CheckAsync(new AbacCheck("document", "read", "doc-123") { Context = new { pep = new { ip = clientIp } } });
 if (!decision.Allowed)
 {
     logger.LogInformation("denied: {Reason} ({Policies})", decision.Reason, decision.MatchedPolicies);
@@ -322,7 +324,7 @@ if (grant.IsApproved)
 
 Chain of agency over RFC 8693 token exchange. The user consents once; the agent then holds a token that says who it is *and* who it acts for, and can hand a narrower token to a sub-agent.
 
-The lower-level `lumo.Auth.TokenExchangeAsync(new TokenExchangeRequest(...))` declares what it exchanges through `SubjectTokenType` / `ActorTokenType`: `AuthResource.TokenTypeAccessToken` (the default), `TokenTypeJwt` (an at+jwt access token or an external workload JWT), `TokenTypeIdToken` (an OpenID Connect ID token) or `TokenTypeRefreshToken`. The server refuses a token that does not match its declared type.
+The lower-level `lumo.Auth.TokenExchangeAsync(new TokenExchangeRequest(...))` declares what it exchanges through `SubjectTokenType` / `ActorTokenType`: `AuthResource.TokenTypeAccessToken` (the default), `TokenTypeJwt` (an at+jwt access token or an external workload JWT), `TokenTypeIdToken` (an OpenID Connect ID token) or `TokenTypeRefreshToken` (not accepted as the subject when an agent acts on a user's behalf). The server refuses a token that does not match its declared type. `Resource` (or `lumo.Delegation.ExchangeForResourceAsync(...)`) sets the RFC 8707 resource indicator, an https URL that becomes the token's `aud`; without it an on-behalf-of token is bound to the agent's own id, and LumoAuth does not bind `aud` from `Audience`.
 
 ```csharp
 var chain = new DelegationChain(agent, "https://agent.example.com/callback");
