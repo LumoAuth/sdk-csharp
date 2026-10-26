@@ -8,6 +8,8 @@ namespace LumoAuth.Resources;
 /// <summary>
 /// Attribute-based access control: policy evaluation from user, resource and environment
 /// attributes, plus attribute management. ABAC is org-scoped, so the client needs an org ID.
+/// A user access token needs the <c>abac:read</c> scope for checks and attribute reads and
+/// <c>abac:write</c> for setting attributes. Organization API keys are not accepted on these routes.
 /// <code>
 /// AbacDecision decision = await lumo.Abac.CheckAsync(new AbacCheck("document", "read", "doc-123"));
 /// </code>
@@ -44,8 +46,34 @@ public sealed class AbacResource
         return (await CheckAsync(check, cancellationToken).ConfigureAwait(false)).Allowed;
     }
 
-    /// <summary>Evaluates up to <see cref="MaxBulkRequests"/> pairs in one round trip, in request order.</summary>
-    public async Task<IReadOnlyList<AbacDecision>> CheckBulkAsync(IEnumerable<AbacCheck> checks, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Evaluates up to <see cref="MaxBulkRequests"/> pairs in one round trip; results come back in request order.
+    /// The server applies one environment to every check in a bulk call, so the checks must carry the same
+    /// <see cref="AbacCheck.Context"/> (or none); it is sent once as the request's <c>environment</c>.
+    /// Use <see cref="CheckBulkAsync(IEnumerable{AbacCheck}, object?, CancellationToken)"/> to pass it separately.
+    /// </summary>
+    public Task<IReadOnlyList<AbacDecision>> CheckBulkAsync(IEnumerable<AbacCheck> checks, CancellationToken cancellationToken = default)
+    {
+        var list = checks?.ToArray() ?? Array.Empty<AbacCheck>();
+        var contexts = list.Select(c => c?.Context).Where(c => c is not null).ToArray();
+        object? environment = null;
+        if (contexts.Length > 0)
+        {
+            var first = JsonSerializer.Serialize(contexts[0]);
+            if (contexts.Length != list.Length || contexts.Any(c => JsonSerializer.Serialize(c) != first))
+            {
+                throw new LumoAuthValidationException("the server applies one environment to every check in a bulk call; give all checks the same Context, or pass the environment separately");
+            }
+            environment = contexts[0];
+        }
+        return CheckBulkAsync(list, environment, cancellationToken);
+    }
+
+    /// <summary>
+    /// Evaluates up to <see cref="MaxBulkRequests"/> pairs in one round trip under one shared
+    /// <paramref name="environment"/>. The per-check <see cref="AbacCheck.Context"/> is not used here.
+    /// </summary>
+    public async Task<IReadOnlyList<AbacDecision>> CheckBulkAsync(IEnumerable<AbacCheck> checks, object? environment, CancellationToken cancellationToken = default)
     {
         var list = checks?.ToArray() ?? Array.Empty<AbacCheck>();
         if (list.Length == 0)
@@ -56,19 +84,24 @@ public sealed class AbacResource
         {
             throw new LumoAuthValidationException($"a bulk check accepts at most {MaxBulkRequests} requests (got {list.Length})");
         }
-        var requests = new List<Dictionary<string, object?>>(list.Length);
+        var entries = new List<Dictionary<string, object?>>(list.Length);
         for (var i = 0; i < list.Length; i++)
         {
             try
             {
-                requests.Add(list[i].ToBody());
+                entries.Add((list[i] ?? throw new LumoAuthValidationException("the check is null")).ToCheckEntry());
             }
             catch (LumoAuthValidationException e)
             {
                 throw new LumoAuthValidationException($"check {i}: {e.Message}", e);
             }
         }
-        var node = await _http.CallElementAsync(Routes.AbacCheckBulk, null, ApiRequest.Json(new Dictionary<string, object?> { ["requests"] = requests }), cancellationToken).ConfigureAwait(false);
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal) { ["checks"] = entries };
+        if (environment is not null)
+        {
+            body["environment"] = environment;
+        }
+        var node = await _http.CallElementAsync(Routes.AbacCheckBulk, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false);
         var results = Json.GetProperty(node, "results");
         return Json.ToList(results).Select(item => Json.Convert<AbacDecision>(item, "abac.checkBulk")!).ToArray();
     }

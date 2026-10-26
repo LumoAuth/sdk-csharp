@@ -129,7 +129,19 @@ public sealed class LumoAuthorization : ILumoAuthorization
             // No default authentication scheme that can hand back tokens: fall through to the API key.
         }
         return string.IsNullOrEmpty(token)
-            ? new LumoAuthPrincipal(name, lumo, CheckOptions.ForUser(name))
+            ? new LumoAuthPrincipal(name, lumo, SubjectOptions(name))
             : new LumoAuthPrincipal(name, lumo.WithAccessToken(token), CheckOptions.None);
+    }
+
+    /// <summary>
+    /// Check options for a principal checked under the configured API key. LumoAuth token subjects are
+    /// the user's UUID, or <c>agent_&lt;agent id&gt;</c> for agents.
+    /// </summary>
+    internal static CheckOptions SubjectOptions(string sub)
+    {
+        const string AgentPrefix = "agent_";
+        return sub.StartsWith(AgentPrefix, StringComparison.Ordinal) && sub.Length > AgentPrefix.Length
+            ? CheckOptions.ForAgent(sub[AgentPrefix.Length..])
+            : CheckOptions.ForUser(sub);
     }
 }

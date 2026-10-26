@@ -1,4 +1,5 @@
 using System.Net;
+using LumoAuth.AspNetCore.Authorization;
 using Xunit;
 
 namespace LumoAuth.AspNetCore.Tests;
@@ -110,6 +111,17 @@ public class BearerAndAuthorizationTests : IAsyncLifetime
         Assert.Equal("Bearer user-token", check.Header("Authorization"));
         using var principal = await _app.GetAsync("/principal", "user-token");
         Assert.Equal("u1|", await principal.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public void ApiKeyChecksNameTheTokenSubject()
+    {
+        var user = LumoAuthorization.SubjectOptions("0192f3a4-0000-7000-8000-000000000001");
+        Assert.Equal("0192f3a4-0000-7000-8000-000000000001", user.UserId);
+        Assert.Null(user.AgentId);
+        var agent = LumoAuthorization.SubjectOptions("agent_agt_c8ed16883d441af8");
+        Assert.Equal("agt_c8ed16883d441af8", agent.AgentId);
+        Assert.Null(agent.UserId);
     }
 
     [Fact]

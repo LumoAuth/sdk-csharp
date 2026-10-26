@@ -138,7 +138,11 @@ public sealed class AuthResource
         return TokenRequestAsync(form, cancellationToken);
     }
 
-    /// <summary>An RFC 8693 exchange: the primitive behind delegation and MCP audience scoping.</summary>
+    /// <summary>
+    /// An RFC 8693 exchange: the primitive behind delegation and MCP audience scoping. The subject
+    /// must still be an active principal: a deactivated or blocked user, or a suspended agent, gets
+    /// <c>invalid_grant</c>. A JIT task token is never accepted as the subject.
+    /// </summary>
     public Task<TokenResponse> TokenExchangeAsync(TokenExchangeRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);

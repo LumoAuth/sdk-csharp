@@ -26,11 +26,15 @@ public class ResourcesTests
         Assert.Equal("1.2.3.4", detailed.Context["ip"].GetString());
         var body = _server.Only.Json();
         Assert.Equal("document.edit", body.GetProperty("permission").GetString());
-        Assert.Equal("42", body.GetProperty("user_id").GetString());
+        Assert.False(body.TryGetProperty("user_id", out _));
+        Assert.Equal("user", body.GetProperty("subject").GetProperty("type").GetString());
+        Assert.Equal("42", body.GetProperty("subject").GetProperty("id").GetString());
         Assert.Equal("1.2.3.4", body.GetProperty("context").GetProperty("ip").GetString());
         Assert.True(await Lumo().Permissions.CheckAsync("document.edit"));
         Assert.False(_server.Last.Json().TryGetProperty("user_id", out _));
+        Assert.False(_server.Last.Json().TryGetProperty("subject", out _));
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => Lumo().Permissions.CheckAsync(" "));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => Lumo().Permissions.CheckAsync("a", new CheckOptions { UserId = "u", AgentId = "agt_1" }));
     }
 
     [Fact]
@@ -49,6 +53,21 @@ public class ResourcesTests
         Assert.False(await lumo.Permissions.CheckAllAsync(new[] { "a", "b" }));
         Assert.Equal(new[] { "a", "b" }, await lumo.Permissions.ListSlugsAsync());
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Permissions.CheckAnyAsync(Array.Empty<string>()));
+
+        // A subject override goes on the wire as `subject`, never as `user_id`, on every check route.
+        await lumo.Permissions.CheckBulkAsync(new[] { "a" }, CheckOptions.ForUser("u-1"));
+        AssertSubject(_server.Last.Json(), "user", "u-1");
+        await lumo.Permissions.CheckAnyAsync(new[] { "a" }, CheckOptions.ForUser("u-2"));
+        AssertSubject(_server.Last.Json(), "user", "u-2");
+        await lumo.Permissions.CheckAllAsync(new[] { "a" }, CheckOptions.ForAgent("agt_9"));
+        AssertSubject(_server.Last.Json(), "agent", "agt_9");
+    }
+
+    private static void AssertSubject(JsonElement body, string type, string id)
+    {
+        Assert.False(body.TryGetProperty("user_id", out _));
+        Assert.Equal(type, body.GetProperty("subject").GetProperty("type").GetString());
+        Assert.Equal(id, body.GetProperty("subject").GetProperty("id").GetString());
     }
 
     // ── zanzibar ──────────────────────────────────────────────────────
@@ -87,13 +106,31 @@ public class ResourcesTests
         Assert.Equal("deny", decision.MatchedPolicies[0].Effect);
         Assert.Equal("field", decision.Raw.GetProperty("extra").GetString());
         var body = _server.Last.Json();
-        Assert.Equal("document", body.GetProperty("resource_type").GetString());
-        Assert.Equal("d1", body.GetProperty("resource_id").GetString());
-        Assert.Equal("10.0.0.1", body.GetProperty("context").GetProperty("ip").GetString());
+        Assert.Equal("document", body.GetProperty("resourceType").GetString());
+        Assert.Equal("read", body.GetProperty("action").GetString());
+        Assert.Equal("d1", body.GetProperty("resourceId").GetString());
+        Assert.Equal("10.0.0.1", body.GetProperty("environment").GetProperty("ip").GetString());
+        Assert.False(body.TryGetProperty("context", out _));
+        Assert.False(body.TryGetProperty("resource_type", out _));
 
         var bulk = await lumo.Abac.CheckBulkAsync(new[] { new AbacCheck("document", "read"), new AbacCheck("document", "delete") });
         Assert.Equal(new[] { true, false }, bulk.Select(d => d.Allowed));
-        Assert.Equal(2, _server.Last.Json().GetProperty("requests").GetArrayLength());
+        var bulkBody = _server.Last.Json();
+        Assert.Equal(2, bulkBody.GetProperty("checks").GetArrayLength());
+        Assert.Equal("delete", bulkBody.GetProperty("checks")[1].GetProperty("action").GetString());
+        Assert.False(bulkBody.TryGetProperty("requests", out _));
+        Assert.False(bulkBody.TryGetProperty("environment", out _));
+
+        // A context shared by every check is sent once as the top-level environment.
+        await lumo.Abac.CheckBulkAsync(new[] { new AbacCheck("document", "read") { Context = new { ip = "10.0.0.2" } }, new AbacCheck("document", "delete") { Context = new { ip = "10.0.0.2" } } });
+        bulkBody = _server.Last.Json();
+        Assert.Equal("10.0.0.2", bulkBody.GetProperty("environment").GetProperty("ip").GetString());
+        Assert.False(bulkBody.GetProperty("checks")[0].TryGetProperty("environment", out _));
+        await lumo.Abac.CheckBulkAsync(new[] { new AbacCheck("document", "read") }, new { region = "eu" });
+        Assert.Equal("eu", _server.Last.Json().GetProperty("environment").GetProperty("region").GetString());
+        var mixed = await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Abac.CheckBulkAsync(new[] { new AbacCheck("document", "read") { Context = new { ip = "a" } }, new AbacCheck("document", "delete") { Context = new { ip = "b" } } }));
+        Assert.Contains("one environment", mixed.Message);
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Abac.CheckBulkAsync(new[] { new AbacCheck("document", "read") { Context = new { ip = "a" } }, new AbacCheck("document", "delete") }));
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Abac.CheckBulkAsync(Enumerable.Range(0, 101).Select(_ => new AbacCheck("d", "r"))));
 
         Assert.Equal("eng", (await lumo.Abac.MyAttributesAsync())["department"].GetString());

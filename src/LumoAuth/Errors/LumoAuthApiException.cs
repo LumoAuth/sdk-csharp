@@ -68,12 +68,46 @@ public class LumoAuthAuthenticationException : LumoAuthApiException
         => new(0, code ?? ErrorCodes.Authentication, message, null);
 }
 
-/// <summary>HTTP 403: the caller may not do this.</summary>
+/// <summary>
+/// HTTP 403: the caller may not do this.
+/// <para>When a route needs a user-delegated OAuth scope the credential lacks (for example
+/// <c>authz:read</c> on <c>Permissions.ListAsync</c>), the server answers
+/// <c>{"error":"forbidden","message":"Insufficient scope: …","status":403,"details":{"required_scopes":["authz:read"],"granted_scopes":[…]}}</c>
+/// and <see cref="RequiredScopes"/> lists the scopes it named.</para>
+/// </summary>
 public class LumoAuthPermissionDeniedException : LumoAuthApiException
 {
     public LumoAuthPermissionDeniedException(int statusCode, string? code, string message, JsonElement? body)
         : base(statusCode, code, message, body)
     {
+        RequiredScopes = ExtractRequiredScopes(body);
+    }
+
+    /// <summary>
+    /// The scopes a 403 scope refusal named in <c>details.required_scopes</c>; empty when the
+    /// response carried none (a plain denial, or a local one). Never null.
+    /// </summary>
+    public IReadOnlyList<string> RequiredScopes { get; }
+
+    private static IReadOnlyList<string> ExtractRequiredScopes(JsonElement? body)
+    {
+        if (body is not { ValueKind: JsonValueKind.Object } obj
+            || !obj.TryGetProperty("details", out var details)
+            || details.ValueKind != JsonValueKind.Object
+            || !details.TryGetProperty("required_scopes", out var raw)
+            || raw.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<string>();
+        }
+        var scopes = new List<string>();
+        foreach (var item in raw.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } s)
+            {
+                scopes.Add(s);
+            }
+        }
+        return scopes.AsReadOnly();
     }
 
     /// <summary>A denial decided locally (a missing capability, for instance); the status is 0.</summary>

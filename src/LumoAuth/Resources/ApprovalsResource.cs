@@ -22,7 +22,12 @@ public sealed class ApprovalsResource
     /// <summary>The clock used for polling delays; tests substitute a fake.</summary>
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
-    /// <summary>Opens an approval request and returns immediately with the pending approval, whose token identifies it.</summary>
+    /// <summary>
+    /// Opens an approval request and returns immediately with the pending approval, whose token
+    /// identifies it. A portal test token is refused with 403 <c>test_token_not_accepted</c>. When the
+    /// user has no enrolled device, the server emails a plain notification without a sign-in link
+    /// and answers 202 with the status <c>email_fallback_sent</c>.
+    /// </summary>
     public async Task<ApprovalResult> CreateAsync(ApprovalRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);

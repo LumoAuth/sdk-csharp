@@ -6,22 +6,38 @@ namespace LumoAuth.Models;
 /// <summary>
 /// Optional arguments shared by every RBAC check.
 /// <code>
-/// await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser("42"));
+/// await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser("0192f3a4-…"));
 /// await lumo.Permissions.CheckAsync("document.edit", CheckOptions.WithContext(new { ip = clientIp }));
 /// </code>
 /// </summary>
+/// <remarks>
+/// Without <see cref="UserId"/> or <see cref="AgentId"/>, the check runs for the caller: the owner of
+/// the API key, or the subject of the access token. With one of them, the SDK sends
+/// <c>"subject": {"type": "user"|"agent", "id": …}</c>. Asking about a subject other than yourself
+/// needs the <c>authz:check</c> scope (an API key can hold it) or the <c>authz.check</c> permission;
+/// otherwise the server answers 403 <c>INSUFFICIENT_PERMISSIONS</c>. An id that the organization does
+/// not have is answered with 404 <c>SUBJECT_NOT_FOUND</c>.
+/// </remarks>
 public sealed record CheckOptions
 {
-    /// <summary>No user override and no context: the check runs for the authenticated principal.</summary>
+    /// <summary>No subject override and no context: the check runs for the authenticated principal.</summary>
     public static readonly CheckOptions None = new();
 
     /// <summary>Attributes for ABAC evaluation alongside the RBAC decision (any JSON-serializable object).</summary>
     public object? Context { get; init; }
 
-    /// <summary>Check on behalf of another user (backend credentials only; the endpoint otherwise defaults to the authenticated principal).</summary>
+    /// <summary>
+    /// Check for another user. The value is the LumoAuth user id (a UUID, the <c>sub</c> of the user's
+    /// tokens), not an email address and not your application's own user id.
+    /// </summary>
     public string? UserId { get; init; }
 
+    /// <summary>Check for an agent instead of a user. The value is the agent id (<c>agt_…</c>).</summary>
+    public string? AgentId { get; init; }
+
     public static CheckOptions ForUser(string userId) => new() { UserId = userId };
+
+    public static CheckOptions ForAgent(string agentId) => new() { AgentId = agentId };
 
     public static CheckOptions WithContext(object context) => new() { Context = context };
 }
@@ -32,6 +48,10 @@ public sealed record PermissionCheck
     [JsonPropertyName("allowed")] public bool Allowed { get; init; }
     [JsonPropertyName("permission")] public string? Permission { get; init; }
     [JsonPropertyName("user_id")] public string? UserId { get; init; }
+    /// <summary>"user" or "agent": the kind of subject that the decision is for.</summary>
+    [JsonPropertyName("subject_type")] public string? SubjectType { get; init; }
+    /// <summary>The id of the subject that the decision is for (user UUID or agent id).</summary>
+    [JsonPropertyName("subject_id")] public string? SubjectId { get; init; }
     [JsonPropertyName("context")] public IReadOnlyDictionary<string, JsonElement> Context { get; init; } = new Dictionary<string, JsonElement>();
 }
 
@@ -40,6 +60,10 @@ public sealed record PermissionBulkCheck
 {
     [JsonPropertyName("results")] public IReadOnlyDictionary<string, bool> Results { get; init; } = new Dictionary<string, bool>();
     [JsonPropertyName("user_id")] public string? UserId { get; init; }
+    /// <summary>"user" or "agent": the kind of subject that the decision is for.</summary>
+    [JsonPropertyName("subject_type")] public string? SubjectType { get; init; }
+    /// <summary>The id of the subject that the decision is for (user UUID or agent id).</summary>
+    [JsonPropertyName("subject_id")] public string? SubjectId { get; init; }
     [JsonPropertyName("context")] public IReadOnlyDictionary<string, JsonElement> Context { get; init; } = new Dictionary<string, JsonElement>();
 
     /// <summary>The decision for one slug; false when the server did not return it.</summary>
@@ -52,6 +76,10 @@ public sealed record PermissionMultiCheck
     [JsonPropertyName("allowed")] public bool Allowed { get; init; }
     [JsonPropertyName("permissions")] public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
     [JsonPropertyName("user_id")] public string? UserId { get; init; }
+    /// <summary>"user" or "agent": the kind of subject that the decision is for.</summary>
+    [JsonPropertyName("subject_type")] public string? SubjectType { get; init; }
+    /// <summary>The id of the subject that the decision is for (user UUID or agent id).</summary>
+    [JsonPropertyName("subject_id")] public string? SubjectId { get; init; }
     [JsonPropertyName("context")] public IReadOnlyDictionary<string, JsonElement> Context { get; init; } = new Dictionary<string, JsonElement>();
 }
 

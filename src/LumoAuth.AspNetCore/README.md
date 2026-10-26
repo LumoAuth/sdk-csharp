@@ -1,11 +1,41 @@
 # LumoAuth.AspNetCore
 
-[LumoAuth](https://lumoauth.dev) for ASP.NET Core 8+: dependency injection from `appsettings.json`, a bearer-token authentication scheme, OpenID Connect sign-in, `[RequirePermission]` / `[RequireRelation]` / `[RequireAbac]` authorization, `ILumoAuthorization` for checks inside handlers, and a health check. Brings the `LumoAuth` SDK with it.
+[LumoAuth](https://lumoauth.dev) for ASP.NET Core 8 and newer. The package registers the `LumoAuth` SDK as services and connects it to ASP.NET Core:
+
+- **Dependency injection** from `appsettings.json` and `LUMOAUTH_*` environment variables.
+- **A bearer authentication scheme** that turns LumoAuth access tokens into a `ClaimsPrincipal`.
+- **OpenID Connect sign-in** with a cookie session, for web apps.
+- **Authorization** with `[RequirePermission]`, `[RequireRelation]` and `[RequireAbac]`, and `ILumoAuthorization` for checks inside handlers.
+- **A health check** for your LumoAuth organization.
+
+It installs the `LumoAuth` SDK with it.
+
+## Install
+
+```bash
+dotnet add package LumoAuth.AspNetCore
+```
+
+## Quick start
+
+```json
+{
+  "LumoAuth": {
+    "OrgId": "acme-corp",
+    "ApiKey": "lmk_...",
+    "Login": { "ClientId": "lumo_abc", "ClientSecret": "..." }
+  }
+}
+```
 
 ```csharp
-builder.Services.AddLumoAuth(builder.Configuration);                                   // "LumoAuth" section + LUMOAUTH_* variables
-builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();  // API: LumoAuth bearer tokens -> ClaimsPrincipal
-// builder.Services.AddLumoAuthWebAppAuthentication(builder.Configuration);            // web app: cookie + OpenID Connect sign-in
+using LumoAuth.AspNetCore;
+using LumoAuth.AspNetCore.Authentication;
+using LumoAuth.AspNetCore.Authorization;
+
+builder.Services.AddLumoAuth(builder.Configuration);                                    // the "LumoAuth" section
+builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();   // APIs: bearer tokens
+// builder.Services.AddLumoAuthWebAppAuthentication(builder.Configuration);             // web apps: cookie + OpenID Connect
 builder.Services.AddAuthorization();
 builder.Services.AddHealthChecks().AddLumoAuth();
 
@@ -18,8 +48,29 @@ app.MapGet("/documents/{id}", GetDocument).RequireRelation("viewer", "document:{
 app.MapHealthChecks("/health");
 ```
 
-```json
-{ "LumoAuth": { "OrgId": "acme-corp", "ApiKey": "lmk_...", "Login": { "ClientId": "lumo_abc", "ClientSecret": "..." } } }
-```
+## Configuration
 
-Full guide: [github.com/lumoauth/sdk-csharp](https://github.com/lumoauth/sdk-csharp). Quickstart: [docs.lumoauth.dev/quickstarts/aspnetcore](https://docs.lumoauth.dev/quickstarts/aspnetcore).
+| Key | Environment variable | Meaning |
+|---|---|---|
+| `LumoAuth:BaseUrl` | `LUMOAUTH_URL` | LumoAuth region URL. The default is `https://app.lumoauth.dev`. |
+| `LumoAuth:OrgId` | `LUMOAUTH_ORG_ID` | Your organization's slug |
+| `LumoAuth:ApiKey` | `LUMOAUTH_API_KEY` | Organization API key |
+| `LumoAuth:Login:*` | | `ClientId`, `ClientSecret`, `Scopes` (default `openid`, `profile`, `email`) and `CallbackPath` (default `/signin-lumoauth`) for OpenID Connect sign-in |
+| `LumoAuth:Agent:*` | `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET` | Registers a `LumoAgent` singleton |
+| `LumoAuth:AAuth:*` | | `AgentIdentifier` and `PrivateKeyPem` register an `AAuthClient` singleton |
+
+Add `authz:read` to `Login:Scopes` when the app lists the user's permissions. Add `abac:read` when the app uses `[RequireAbac]`.
+
+## How authorization checks run
+
+The attributes and `ILumoAuthorization` run a live LumoAuth check for each request:
+
+- **When the scheme saved the caller's access token** (both LumoAuth schemes do), the check runs with that token.
+- **When no token was saved**, the check runs with the API key and names the signed-in user as the subject. The subject is the principal's `sub` claim, which is the user's LumoAuth ID for LumoAuth sign-ins; an agent's `agent_<id>` subject is checked as that agent. The API key then needs the `authz:check` scope. `[RequireAbac]` needs a saved user token, because the ABAC routes do not accept API keys.
+
+A missing permission gives 403, and a request without a signed-in principal gives 401. If LumoAuth cannot be reached, the request is denied with 403 and a warning is logged.
+
+## More information
+
+- Full guide: [github.com/lumoauth/sdk-csharp](https://github.com/lumoauth/sdk-csharp#use-lumoauth-in-aspnet-core)
+- Quickstart: [docs.lumoauth.dev/quickstarts/aspnetcore](https://docs.lumoauth.dev/quickstarts/aspnetcore)

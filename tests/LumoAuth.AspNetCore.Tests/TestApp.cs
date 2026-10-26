@@ -89,7 +89,7 @@ public sealed class TestApp : IAsyncDisposable
             var body = request.Json();
             return Reply.Json(new { allowed = body.GetProperty("object").GetString() == "document:42" && body.GetProperty("subject").GetString() == "user:u1" });
         });
-        Server.On("/orgs/acme/api/v1/abac/check", request => Reply.Json(new { allowed = request.Json().GetProperty("resource_id").GetString() == "7" }));
+        Server.On("/orgs/acme/api/v1/abac/check", request => Reply.Json(new { allowed = request.Json().GetProperty("resourceId").GetString() == "7" }));
         Server.On("/orgs/acme/api/v1/.well-known/openid-configuration", Reply.Json(new
         {
             issuer = Url + "/orgs/acme/api/v1",

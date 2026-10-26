@@ -22,7 +22,12 @@ public sealed class AgentsResource
         _auth = auth;
     }
 
-    /// <summary>Asks whether the agent may perform an action. Writes an audit record either way.</summary>
+    /// <summary>
+    /// Asks whether the agent may perform an action. Writes an audit record either way.
+    /// <c>ip</c>, <c>userAgent</c>, <c>requestMethod</c> and <c>requestPath</c> in the context always
+    /// describe the request LumoAuth received; values you pass under those names are kept under
+    /// <c>pep</c>, the same rule as ABAC.
+    /// </summary>
     public async Task<AgentAskResult> AskAsync(string action, object? context = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(action))
@@ -44,7 +49,11 @@ public sealed class AgentsResource
         return (await AskAsync(action, context, cancellationToken).ConfigureAwait(false)).Allowed;
     }
 
-    /// <summary>The calling agent's own identity, capabilities, and workspace.</summary>
+    /// <summary>
+    /// The calling agent's own identity, capabilities, and workspace. For an agent credential the
+    /// capabilities are the agent's capability roles. A user access token without the
+    /// <c>authz:read</c> scope gets an empty list.
+    /// </summary>
     public async Task<AgentIdentity> MeAsync(CancellationToken cancellationToken = default)
     {
         return await _http.CallAsync<AgentIdentity>(Routes.AgentsMe, null, null, cancellationToken).ConfigureAwait(false)

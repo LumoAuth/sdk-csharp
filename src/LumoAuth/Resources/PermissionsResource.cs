@@ -9,6 +9,11 @@ namespace LumoAuth.Resources;
 /// combinations, and listing.
 /// <para>The endpoints infer the organization from the credential, so this namespace works
 /// without an org ID.</para>
+/// <para>Each check runs for the caller unless <see cref="CheckOptions.UserId"/> or
+/// <see cref="CheckOptions.AgentId"/> names another subject. That needs the <c>authz:check</c> scope
+/// (an API key can hold it) or the <c>authz.check</c> permission, else the server answers 403
+/// <c>INSUFFICIENT_PERMISSIONS</c>. A user is named by the LumoAuth user id (a UUID); an id that the
+/// organization does not have gets 404 <c>SUBJECT_NOT_FOUND</c>.</para>
 /// <code>
 /// bool ok = await lumo.Permissions.CheckAsync("document.edit");
 /// bool ok = await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser(userId));
@@ -74,14 +79,19 @@ public sealed class PermissionsResource
         return MultiCheckAsync(Routes.PermissionsCheckAll, permissions, options, cancellationToken);
     }
 
-    /// <summary>Every permission granted to the authenticated principal.</summary>
+    /// <summary>
+    /// Every permission granted to the authenticated principal. A user access token needs the
+    /// <c>authz:read</c> scope (or the blanket <c>admin</c> scope). Organization API keys cannot hold
+    /// that scope, so with an API key this throws <see cref="LumoAuthPermissionDeniedException"/>
+    /// whose <see cref="LumoAuthPermissionDeniedException.RequiredScopes"/> is <c>["authz:read"]</c>.
+    /// </summary>
     public async Task<PermissionList> ListAsync(CancellationToken cancellationToken = default)
     {
         return await _http.CallAsync<PermissionList>(Routes.PermissionsList, null, null, cancellationToken).ConfigureAwait(false)
                ?? new PermissionList();
     }
 
-    /// <summary>Just the permission slugs granted to the principal.</summary>
+    /// <summary>Just the permission slugs granted to the principal. Needs <c>authz:read</c> like <see cref="ListAsync"/>.</summary>
     public async Task<IReadOnlyList<string>> ListSlugsAsync(CancellationToken cancellationToken = default)
     {
         return (await ListAsync(cancellationToken).ConfigureAwait(false)).Slugs;
@@ -117,9 +127,21 @@ public sealed class PermissionsResource
         {
             body["context"] = options.Context;
         }
-        if (!string.IsNullOrWhiteSpace(options.UserId))
+        var hasUser = !string.IsNullOrWhiteSpace(options.UserId);
+        var hasAgent = !string.IsNullOrWhiteSpace(options.AgentId);
+        if (hasUser && hasAgent)
         {
-            body["user_id"] = options.UserId;
+            throw new LumoAuthValidationException("set UserId or AgentId on CheckOptions, not both");
+        }
+        // The server reads the checked principal from `subject`; a top-level `user_id` is ignored
+        // and would silently answer for the caller instead.
+        if (hasUser)
+        {
+            body["subject"] = new Dictionary<string, string> { ["type"] = "user", ["id"] = options.UserId! };
+        }
+        else if (hasAgent)
+        {
+            body["subject"] = new Dictionary<string, string> { ["type"] = "agent", ["id"] = options.AgentId! };
         }
         return body;
     }

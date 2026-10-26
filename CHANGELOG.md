@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- **Fix:** checks about another subject now work. `CheckOptions.ForUser` used to send `user_id`,
+  which the server ignores, so every such check answered for the API key's owner. The SDK now sends
+  `"subject": {"type": "user", "id": …}`. The new `CheckOptions.ForAgent` names an agent. Check
+  responses expose `SubjectType` and `SubjectId`.
+- **Fix:** ABAC checks now reach the policy engine. The SDK used to send `resource_type`,
+  `resource_id` and `context`, so every check failed with 400. It now sends `resourceType`,
+  `resourceId` and `environment`. A bulk check sends `checks` with one shared `environment`; the
+  new `CheckBulkAsync(checks, environment)` overload sets it, and checks with different `Context`
+  values throw `LumoAuthValidationException`. `AbacDecision` gains `ResourceType`, `Action`,
+  `ResourceId`, `UserId`, `Index` and `Error`, and `AbacMatchedPolicy.Priority` is nullable.
+- **ASP.NET Core:** when no token was saved, `ILumoAuthorization` and the policy handler check a
+  LumoAuth agent subject (`agent_<id>`) as that agent, instead of as a user.
+- `LumoAuthPermissionDeniedException.RequiredScopes` lists the OAuth scopes that a 403 scope
+  refusal names in `details.required_scopes`. It is empty for a plain denial.
+- XML docs and README describe the scopes that user access tokens need: `authz:read` for
+  `Permissions.ListAsync` / `ListSlugsAsync` (also for roles in `Agents.MeAsync`), `abac:read` /
+  `abac:write` for `Abac`, and `jit:approve` for `Jit.PendingAsync`. Organization API keys cannot
+  hold these scopes.
+- Docs note server behaviour from 2026-10: `Agents.AskAsync` context keys `ip`, `userAgent`,
+  `requestMethod` and `requestPath` are server-owned (yours move to `pep`); approvals refuse portal
+  test tokens and the no-device email no longer carries a sign-in link; token exchange refuses
+  inactive subjects and JIT task tokens.
+
 ## 1.0.0 — 2026-10-08
 
 First release of the hand-written .NET SDK and the ASP.NET Core integration.

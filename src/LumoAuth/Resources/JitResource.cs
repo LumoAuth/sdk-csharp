@@ -78,7 +78,10 @@ public sealed class JitResource
         return token;
     }
 
-    /// <summary>The permission requests awaiting human approval.</summary>
+    /// <summary>
+    /// The permission requests awaiting human approval. This is a reviewer call: it needs a user
+    /// access token with the <c>jit:approve</c> scope, not an agent credential.
+    /// </summary>
     public async Task<IReadOnlyList<JitRequest>> PendingAsync(CancellationToken cancellationToken = default)
     {
         // The endpoint returns either a bare array or an envelope with `requests`.

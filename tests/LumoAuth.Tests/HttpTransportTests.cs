@@ -85,6 +85,33 @@ public class HttpTransportTests
     }
 
     [Fact]
+    public async Task ScopeRefusalExposesRequiredScopes()
+    {
+        _server.On("/api/v1/authz/permissions", Reply.Json(403, new
+        {
+            error = "forbidden",
+            message = "Insufficient scope: this API key is missing a required scope",
+            status = 403,
+            details = new { required_scopes = new[] { "authz:read" }, granted_scopes = new[] { "admin:users:read" } },
+        }));
+        var lumo = _server.NewClient();
+        var e = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => lumo.Permissions.ListAsync());
+        Assert.Equal(new[] { "authz:read" }, e.RequiredScopes);
+        Assert.Equal(403, e.StatusCode);
+        Assert.Equal("forbidden", e.Code); // the body's error field wins over the status default
+    }
+
+    [Fact]
+    public async Task PlainPermissionDenialHasNoRequiredScopes()
+    {
+        _server.On("/x", Reply.Json(403, new { error = "nope" }));
+        var lumo = _server.NewClient();
+        var e = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => lumo.RequestJsonAsync("GET", "/x"));
+        Assert.Empty(e.RequiredScopes);
+        Assert.Empty(LumoAuthPermissionDeniedException.Local("no").RequiredScopes);
+    }
+
+    [Fact]
     public async Task ServerCodeAndMessagePrecedence()
     {
         _server.On("/x", Reply.Json(400, new { error = "invalid_request", message = "bad thing", code = "E42" }));

@@ -15,11 +15,26 @@ namespace LumoAuth.Models;
 /// <param name="ResourceId">the specific instance, when there is one.</param>
 public sealed record AbacCheck(string ResourceType, string Action, string? ResourceId = null)
 {
-    /// <summary>Resource and environment attributes for the evaluation (any JSON-serializable object).</summary>
+    /// <summary>
+    /// Environment attributes for the evaluation (any JSON-serializable object). The SDK sends them as
+    /// the request's <c>environment</c>. LumoAuth sets <c>ip</c>, <c>userAgent</c>, <c>requestMethod</c>
+    /// and <c>requestPath</c> itself; values that you send under those names are kept under <c>pep</c>.
+    /// </summary>
     public object? Context { get; init; }
 
-    /// <summary>The wire body, validating the required fields.</summary>
+    /// <summary>The wire body for a single check, validating the required fields.</summary>
     public Dictionary<string, object?> ToBody()
+    {
+        var body = ToCheckEntry();
+        if (Context is not null)
+        {
+            body["environment"] = Context;
+        }
+        return body;
+    }
+
+    /// <summary>One entry of a bulk check: resource type, action and optional resource ID, without the environment.</summary>
+    internal Dictionary<string, object?> ToCheckEntry()
     {
         if (string.IsNullOrWhiteSpace(ResourceType))
         {
@@ -31,28 +46,25 @@ public sealed record AbacCheck(string ResourceType, string Action, string? Resou
         }
         var body = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            ["resource_type"] = ResourceType,
+            ["resourceType"] = ResourceType,
             ["action"] = Action,
         };
         if (!string.IsNullOrWhiteSpace(ResourceId))
         {
-            body["resource_id"] = ResourceId;
-        }
-        if (Context is not null)
-        {
-            body["context"] = Context;
+            body["resourceId"] = ResourceId;
         }
         return body;
     }
 }
 
 /// <summary>A policy that contributed to an ABAC decision. <see cref="Effect"/> is "allow" or "deny".</summary>
+/// <remarks>Callers without the <c>policies.view</c> permission receive only <see cref="Id"/> and <see cref="Name"/>.</remarks>
 public sealed record AbacMatchedPolicy
 {
     [JsonPropertyName("id")] public string? Id { get; init; }
     [JsonPropertyName("name")] public string? Name { get; init; }
     [JsonPropertyName("effect")] public string? Effect { get; init; }
-    [JsonPropertyName("priority")] public int Priority { get; init; }
+    [JsonPropertyName("priority")] public int? Priority { get; init; }
 }
 
 /// <summary>The outcome of evaluating ABAC policies for one resource/action pair.</summary>
@@ -61,6 +73,14 @@ public sealed record AbacDecision : IRawPayload<AbacDecision>
     [JsonPropertyName("allowed")] public bool Allowed { get; init; }
     [JsonPropertyName("reason")] public string? Reason { get; init; }
     [JsonPropertyName("matchedPolicies")] public IReadOnlyList<AbacMatchedPolicy> MatchedPolicies { get; init; } = Array.Empty<AbacMatchedPolicy>();
+    [JsonPropertyName("resourceType")] public string? ResourceType { get; init; }
+    [JsonPropertyName("action")] public string? Action { get; init; }
+    [JsonPropertyName("resourceId")] public string? ResourceId { get; init; }
+    [JsonPropertyName("user_id")] public string? UserId { get; init; }
+    /// <summary>The position of this result in a bulk request; null for a single check.</summary>
+    [JsonPropertyName("index")] public int? Index { get; init; }
+    /// <summary>Set on a bulk result whose entry the server could not evaluate (for example, a missing field).</summary>
+    [JsonPropertyName("error")] public string? Error { get; init; }
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AbacDecision WithRaw(JsonElement raw) => this with { Raw = raw };

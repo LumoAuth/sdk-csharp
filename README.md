@@ -7,36 +7,58 @@
 [![LumoAuth on NuGet](https://img.shields.io/nuget/v/LumoAuth.svg?label=LumoAuth)](https://www.nuget.org/packages/LumoAuth)
 [![LumoAuth.AspNetCore on NuGet](https://img.shields.io/nuget/v/LumoAuth.AspNetCore.svg?label=LumoAuth.AspNetCore)](https://www.nuget.org/packages/LumoAuth.AspNetCore)
 [![CI](https://github.com/lumoauth/sdk-csharp/actions/workflows/ci.yml/badge.svg)](https://github.com/lumoauth/sdk-csharp/actions/workflows/ci.yml)
-[![.NET 8+](https://img.shields.io/badge/.NET-8.0%2B-512BD4.svg)](#compatibility)
+[![.NET 8+](https://img.shields.io/badge/.NET-8.0%2B-512BD4.svg)](#versioning-and-compatibility)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
-
-[Install](#install) · [Choose your path](#choose-your-path) · [Apps & services](#apps-and-services) · [AI agents](#ai-agents) · [ASP.NET Core](#aspnet-core) · [Docs](https://docs.lumoauth.dev/quickstarts/aspnetcore)
 
 </div>
 
 ---
 
-[LumoAuth](https://lumoauth.dev) is the authorization layer for humans *and* AI agents: RBAC, relationship-based (Zanzibar) and attribute-based (ABAC) checks, OAuth 2.1 / OIDC sign-in, agent identities with capabilities and budgets, human-in-the-loop approvals, Just-in-Time permissions, delegation chains and AAuth cryptographic identity with RFC 9421 request signing.
+[LumoAuth](https://lumoauth.dev) answers the question "may this user or this agent do this?" for your application. This SDK lets .NET code ask that question and act on the answer. It covers three kinds of work:
 
-This SDK brings all of that to .NET the way .NET developers expect it: `async`/`await` with `CancellationToken` everywhere, records with `init` properties, `System.Text.Json`, `IOptions<T>` configuration, dependency injection, and an exception hierarchy you can `catch` by type. On ASP.NET Core, three lines in `Program.cs` give you authentication, `[RequirePermission]` and a health check.
+- **Authorization checks.** Role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC) decisions.
+- **Sign-in.** OAuth 2.1 and OpenID Connect for web apps, APIs and desktop apps.
+- **AI agents.** Agent identities with capabilities and budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens and AAuth request signing.
 
-```csharp
-var lumo = LumoAuthClient.FromEnvironment();        // LUMOAUTH_URL, LUMOAUTH_ORG_ID, LUMOAUTH_API_KEY
+Every call is `async` and accepts a `CancellationToken`. Requests and responses are records, JSON goes through `System.Text.Json`, and every failure is an exception that you can catch by type. The `LumoAuth.AspNetCore` package adds dependency injection, authentication schemes, authorization attributes and a health check.
 
-if (await lumo.Permissions.CheckAsync("invoice.approve", CheckOptions.ForUser(userId)))
-{
-    await ApproveAsync(invoice);
-}
-```
+## Contents
 
-## Why teams pick this SDK
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Core concepts](#core-concepts)
+- [Configuration](#configuration)
+- [Guides](#guides)
+  - [Check permissions](#check-permissions)
+  - [Check relationships (Zanzibar)](#check-relationships-zanzibar)
+  - [Check attribute-based policies (ABAC)](#check-attribute-based-policies-abac)
+  - [Sign users in](#sign-users-in)
+  - [Use LumoAuth in ASP.NET Core](#use-lumoauth-in-aspnet-core)
+  - [Build an AI agent](#build-an-ai-agent)
+  - [Ask a human for approval](#ask-a-human-for-approval)
+  - [Request Just-in-Time permissions](#request-just-in-time-permissions)
+  - [Act on behalf of a user](#act-on-behalf-of-a-user)
+  - [Get tokens for MCP servers](#get-tokens-for-mcp-servers)
+  - [Give an agent a signing key (AAuth)](#give-an-agent-a-signing-key-aauth)
+  - [Verify AAuth tokens on a resource server](#verify-aauth-tokens-on-a-resource-server)
+  - [Call any other endpoint](#call-any-other-endpoint)
+- [Errors](#errors)
+- [API reference](#api-reference)
+- [Troubleshooting](#troubleshooting)
+- [Versioning and compatibility](#versioning-and-compatibility)
+- [Development](#development)
+- [Licence](#licence)
 
-- **Idiomatic .NET 8.** Every I/O call is a `Task` with a `CancellationToken`. Requests are records you build with object initializers; responses are immutable records that keep the complete server payload in `Raw`, so a new server field is never lost.
-- **Agents are first-class.** `LumoAgent` owns its token and refreshes it for you. Approvals block until a human answers. JIT tasks are `IAsyncDisposable`, so `await using` is all the cleanup you need.
-- **Cryptography that matches the other SDKs.** Ed25519 and RSA-PSS signing, JWK thumbprints and JWS verification reproduce the shared RFC 9421 conformance vector byte for byte.
-- **ASP.NET Core that gets out of your way.** `AddLumoAuth(configuration)` registers the clients from `appsettings.json`; `AddLumoAuthBearer()` resolves LumoAuth tokens to a `ClaimsPrincipal`; `AddLumoAuthWebAppAuthentication()` signs browsers in through OpenID Connect; `[RequirePermission]`, `[RequireRelation]` and `[RequireAbac]` enforce decisions server-side; `ILumoAuthorization` runs checks as the current user; a health check reports the instance.
-- **Same contract as every other LumoAuth SDK.** The [JS](../sdk-js), [Python](../sdk-python), [Go](../sdk-go), [PHP](../sdk-php) and [Java](../sdk-java) SDKs share the same [`sdk-contract`](../sdk-contract): identical namespaces, error codes, environment variables and signatures. Switching languages never means relearning the API.
-- **Escape hatches, not dead ends.** Any endpoint the curated namespaces do not wrap is one `lumo.RequestAsync(...)` away, and the generated `LumoAuth.ApiClient` plugs into the same credentials.
+## Requirements
+
+| | Supported |
+|---|---|
+| .NET | 8.0 and newer. The packages target .NET 8 LTS, and apps on .NET 8, 9 and 10 can use them. |
+| ASP.NET Core | 8.0 and newer, for `LumoAuth.AspNetCore` |
+| LumoAuth server API | 1.0.0 and newer |
+| Runtime dependencies | `LumoAuth` depends on `BouncyCastle.Cryptography`, which is used for Ed25519 only. RSA and EC keys use the base class library. `LumoAuth.AspNetCore` depends on the ASP.NET Core shared framework and `Microsoft.AspNetCore.Authentication.OpenIdConnect`. |
+| JSON | `System.Text.Json`. There is no Newtonsoft dependency. |
 
 ## Install
 
@@ -44,38 +66,92 @@ Both packages are on NuGet.
 
 ```bash
 dotnet add package LumoAuth                 # any .NET 8+ project
-dotnet add package LumoAuth.AspNetCore      # ASP.NET Core apps: brings LumoAuth with it
+dotnet add package LumoAuth.AspNetCore      # ASP.NET Core apps; it brings LumoAuth with it
 ```
 
-| Package | Use it when |
+| Package | Use it for |
 |---|---|
-| [`LumoAuth`](src/LumoAuth) | Any .NET 8+ code: services, workers, console apps, Azure Functions, MAUI back ends, AI agents. Depends on the BCL and `BouncyCastle.Cryptography` (for Ed25519). |
-| [`LumoAuth.AspNetCore`](src/LumoAuth.AspNetCore) | ASP.NET Core 8+ apps and APIs. Dependency injection from configuration, authentication schemes, authorization attributes, health check. |
+| [`LumoAuth`](src/LumoAuth) | Any .NET 8+ code: services, workers, console apps, Azure Functions, MAUI back ends and AI agents. |
+| [`LumoAuth.AspNetCore`](src/LumoAuth.AspNetCore) | ASP.NET Core 8+ apps and APIs. It adds dependency injection from configuration, authentication schemes, authorization attributes and a health check. |
 
-## Choose your path
+## Quick start
 
-| I am building… | Start with | Read |
-|---|---|---|
-| An ASP.NET Core API or web app | `AddLumoAuth`, `AddLumoAuthBearer`, `[RequirePermission]` | [ASP.NET Core](#aspnet-core) |
-| A backend service that checks what users may do | `LumoAuthClient` | [Apps and services](#apps-and-services) |
-| An AI agent that acts under its own identity | `LumoAgent` | [AI agents](#ai-agents) |
-| An agent with a signing key, or an MCP server | `AAuthClient` / `AAuthVerifier` | [AAuth](#aauth-cryptographic-agent-identity) |
-| A web app that signs users in without the OpenID Connect handler | `AuthorizationCodeFlow` | [Sign-in by hand](#sign-in-by-hand) |
+### Check a permission from a backend service
 
-### 60 seconds: an ASP.NET Core API
+Set three environment variables:
+
+```bash
+export LUMOAUTH_URL=https://app.lumoauth.dev     # the default; the EU region is https://eu.app.lumoauth.dev
+export LUMOAUTH_ORG_ID=acme-corp                  # your organization's slug
+export LUMOAUTH_API_KEY=lmk_...                   # an organization API key
+```
+
+Then ask whether the key's owner holds a permission:
+
+```csharp
+using LumoAuth;
+
+using var lumo = LumoAuthClient.FromEnvironment();
+
+if (await lumo.Permissions.CheckAsync("invoice.approve"))
+{
+    Console.WriteLine("Allowed");
+}
+```
+
+To ask about a different user, pass `CheckOptions.ForUser(userId)`. The API key then needs the `authz:check` scope (see [Core concepts](#core-concepts)).
+
+### Run an agent that asks before it acts
+
+```bash
+export LUMOAUTH_ORG_ID=acme-corp
+export AGENT_CLIENT_ID=...
+export AGENT_CLIENT_SECRET=...
+```
+
+```csharp
+using LumoAuth;
+using LumoAuth.Models;
+
+using var agent = LumoAgent.FromEnvironment();
+
+await agent.RequireCapabilityAsync("tool:send_email");    // throws if the agent was never granted it
+await agent.CheckBudgetAsync();                            // throws when today's budget is spent
+
+if (!await agent.IsAllowedAsync("send_email", new { to = "cfo@acme.com" }))
+{
+    return;                                                // policy said no; LumoAuth recorded the decision
+}
+
+ApprovalResult ok = await agent.Approvals.RequireAsync(new ApprovalRequest
+{
+    TaskId = "wire-7741",
+    Reason = "Wire $4,500 to vendor INV-7741",
+    OnBehalfOf = "ada@acme.com",
+    Impact = ApprovalImpact.High,
+});                                                        // waits until Ada approves or denies
+
+await SendWireAsync(ok.Token);
+```
+
+### Protect an ASP.NET Core API
 
 ```json
 // appsettings.json
 {
   "LumoAuth": {
     "OrgId": "acme-corp",
-    "ApiKey": "lmk_..."          // or the LUMOAUTH_API_KEY environment variable
+    "ApiKey": "lmk_..."
   }
 }
 ```
 
 ```csharp
 // Program.cs
+using LumoAuth.AspNetCore;
+using LumoAuth.AspNetCore.Authentication;
+using LumoAuth.AspNetCore.Authorization;
+
 builder.Services.AddLumoAuth(builder.Configuration);
 builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();
 builder.Services.AddAuthorization();
@@ -84,167 +160,417 @@ var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapPost("/invoices/{id}/approve", (string id, InvoiceService invoices) => invoices.Approve(id))
-   .RequirePermission("invoice.approve");          // 403 unless the caller holds the permission
+app.MapPost("/invoices/{id}/approve", (string id) => Results.Ok())
+   .RequirePermission("invoice.approve");                  // 403 unless the caller holds the permission
+
+app.Run();
 ```
 
-Requests carrying a LumoAuth `Authorization: Bearer …` token arrive with a principal whose roles and capabilities are claims. Add `AddLumoAuthWebAppAuthentication` and browsers are sent to LumoAuth to sign in. Details in [ASP.NET Core](#aspnet-core).
+## Core concepts
 
-### 60 seconds: an agent that asks before it acts
+### Organization and base URL
+
+Every LumoAuth customer has an **organization**, identified by a short slug such as `acme-corp`. Most API paths start with `/orgs/{orgId}/api/v1/`, so the SDK needs the slug for most calls. Set it with `OrgId` or `LUMOAUTH_ORG_ID`.
+
+The **base URL** is the LumoAuth region that hosts your organization. The default is `https://app.lumoauth.dev`. Organizations in the EU region use `https://eu.app.lumoauth.dev`.
+
+### Credentials
+
+LumoAuth accepts three kinds of credential. Each one is allowed on a different set of endpoints.
+
+| Credential | How the SDK sends it | Where the server accepts it |
+|---|---|---|
+| **Organization API key** (`lmk_…`) | `X-API-Key` header. Set `ApiKey`. | The admin API, client registration and the authorization check family: permission checks and Zanzibar check and expand. It is **not** accepted on the ABAC, agent or JIT routes. |
+| **User access token** | `Authorization: Bearer`. Set `AccessToken` or `TokenProvider`, or call `WithAccessToken(token)`. | Every route that acts for the signed-in user. Some routes also need an OAuth scope (see the next section). |
+| **Agent credential** (client-credentials token or `agk_…` key) | `Authorization: Bearer`. `LumoAgent` fetches and refreshes the token for you. | The agent, approval and JIT routes, and the permission checks. The agent's capabilities determine what it may do. |
+
+The SDK never sends an API key and a bearer token on the same request. When both are configured, the bearer token wins. Calls to the token endpoint carry neither, because the OAuth grant authenticates in the request body.
+
+### Scopes
+
+Some routes need an OAuth scope when you call them with a **user access token**. Request the scope during sign-in, and allow it on the OAuth client in the LumoAuth portal.
+
+| Call | Scope that a user access token needs |
+|---|---|
+| `Permissions.ListAsync`, `Permissions.ListSlugsAsync` | `authz:read` |
+| `Abac.CheckAsync`, `Abac.CheckBulkAsync`, `Abac.IsAllowedAsync`, `Abac.MyAttributesAsync`, `Abac.ResourceAttributesAsync`, `Abac.AttributeDefinitionsAsync` | `abac:read` |
+| `Abac.SetUserAttributeAsync`, `Abac.SetResourceAttributeAsync` | `abac:write` |
+| `Jit.PendingAsync` (human review of JIT requests) | `jit:approve` |
+| `Agents.RegisterAsync` | `admin:agents:write`. Only a user access token works here; an organization API key gets 401. |
+| Permission checks, Zanzibar check and expand, `Agents.AskAsync`, `Agents.MeAsync`, `Auth.UserInfoAsync` | none |
+
+Some more rules apply:
+
+- The blanket `admin` scope satisfies every row in the table.
+- A check about another subject, such as `CheckOptions.ForUser(userId)` or a Zanzibar subject other than the caller, needs the `authz:check` scope. That scope works on a user token or an API key.
+- Organization API keys can never hold the user scopes in the table.
+- Agent credentials use the agent's capabilities instead of scopes.
+- `Agents.MeAsync` returns an empty `Capabilities` list to a user token that lacks `authz:read`.
+
+A missing scope makes the server answer 403. The SDK throws `LumoAuthPermissionDeniedException`, and its `RequiredScopes` property lists the scopes that the server named. See [Errors](#errors).
+
+## Configuration
+
+### `LumoAuthClient` options
 
 ```csharp
-var agent = LumoAgent.FromEnvironment();         // AGENT_CLIENT_ID, AGENT_CLIENT_SECRET
-
-await agent.RequireCapabilityAsync("tool:send_email");   // throws if the agent was never granted it
-await agent.CheckBudgetAsync();                           // throws when today's budget is spent
-
-if (!await agent.IsAllowedAsync("send_email", new { to = "cfo@acme.com" }))
+using var lumo = new LumoAuthClient(new LumoAuthOptions
 {
-    return;                                      // policy said no; the decision is audited server-side
-}
-
-ApprovalResult ok = await agent.Approvals.RequireAsync(new ApprovalRequest   // blocks until a human taps approve or deny
-{
-    TaskId = "wire-7741",
-    Reason = "Wire $4,500 to vendor INV-7741",
-    OnBehalfOf = "ada@acme.com",
-    Impact = ApprovalImpact.High,
-});
-
-await SendWireAsync(ok.Token);
-```
-
----
-
-## Apps and services
-
-### Configure the client
-
-```csharp
-var lumo = new LumoAuthClient(new LumoAuthOptions
-{
-    BaseUrl = "https://app.lumoauth.dev",   // default; self-hosted instances set their own
+    BaseUrl = "https://app.lumoauth.dev",
     OrgId = "acme-corp",
     ApiKey = Environment.GetEnvironmentVariable("LUMOAUTH_API_KEY"),
     Timeout = TimeSpan.FromSeconds(10),
 });
 ```
 
-Every option falls back to an environment variable, so `LumoAuthClient.FromEnvironment()` is enough in a configured deployment, and `new LumoAuthClient(apiKey, orgId)` covers the common case.
+| Option | What it does | Default |
+|---|---|---|
+| `BaseUrl` | The LumoAuth region URL. | `LUMOAUTH_URL`, then `https://app.lumoauth.dev` |
+| `OrgId` | The organization slug. | `LUMOAUTH_ORG_ID` |
+| `ApiKey` | An organization API key, sent as `X-API-Key`. | `LUMOAUTH_API_KEY` |
+| `AccessToken` | A fixed bearer token, for example a user's token for the length of one request. | none |
+| `TokenProvider` | A delegate (`ct => ...`) that returns a bearer token for each request. A non-empty token wins over the API key. | none |
+| `Timeout` | The timeout for each request. | 30 seconds |
+| `HttpClient` | Your own `HttpClient`, for proxies, custom TLS, resilience handlers or instrumentation. The SDK never disposes it. | an internal client with pooled connections |
+| `DefaultHeaders` | Headers that are added to every request, such as a trace header. | none |
+| `UserAgent` | Replaces the default `lumoauth-dotnet/<version>` user agent. | |
+| `SkipCertValidation` | Trusts any TLS certificate. Use it for local development only. | `false` |
+| `CredentialOptional` | Lets you build a client without a credential, when you only call endpoints that need none. | `false` |
 
-| Option | Purpose |
-|---|---|
-| `ApiKey` | Service credential, sent as `X-API-Key`. The usual choice for backends. |
-| `AccessToken` | A fixed bearer token, for example a user's token inside one request. |
-| `TokenProvider` | Resolve a bearer token per request (`ct => ...`). A returned token always wins over the API key; the two are never sent together. |
-| `HttpClient` | Bring your own `HttpClient` for proxies, custom TLS, resilience handlers or instrumentation. The SDK never disposes it. |
-| `DefaultHeaders` | Headers added to every request, such as a tenant or trace header. |
-| `UserAgent` | Replace the default `lumoauth-dotnet/<version>` user agent. |
-| `SkipCertValidation` | Trust any certificate. Local development only. |
-| `CredentialOptional` | Only unauthenticated endpoints will be called, so do not require a credential at construction. |
+The constructor throws `LumoAuthConfigException` when no credential is configured and `CredentialOptional` is false. Two shortcuts cover the common cases: `LumoAuthClient.FromEnvironment()` and `new LumoAuthClient(apiKey, orgId)`.
 
-`LumoAuthClient` is immutable and thread-safe. Build one per credential and share it (a singleton in DI). `lumo.WithAccessToken(token)` derives a client that runs checks as a specific user over the same connection settings.
+A `LumoAuthClient` is immutable and safe to share between threads. Build one for each credential and register it as a singleton. `lumo.WithAccessToken(token)` returns a client that has the same connection settings and the given user token.
 
-### Check permissions three ways
+### `LumoAgent` options
+
+| Option | What it does | Default |
+|---|---|---|
+| `ClientId`, `ClientSecret` | The agent's OAuth client credentials. Both are required. | `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET` |
+| `OrgId`, `BaseUrl` | The same as for `LumoAuthClient`. | `LUMOAUTH_ORG_ID`, `LUMOAUTH_URL` |
+| `Scopes` | The scopes to request in the client-credentials grant. Leave it empty to get the agent's registered defaults. | empty |
+| `RedirectUri` | The callback URL that `DelegationChain` uses for user consent. | none |
+| `Timeout`, `HttpClient`, `SkipCertValidation`, `UserAgent` | The same as for `LumoAuthClient`. | |
+
+### Environment variables
+
+| Variable | ASP.NET Core configuration key | Meaning | Default |
+|---|---|---|---|
+| `LUMOAUTH_URL` | `LumoAuth:BaseUrl` | LumoAuth region URL | `https://app.lumoauth.dev` |
+| `LUMOAUTH_ORG_ID` | `LumoAuth:OrgId` | Organization slug | required for calls under `/orgs/{orgId}` |
+| `LUMOAUTH_API_KEY` | `LumoAuth:ApiKey` | Organization API key | none |
+| `AGENT_CLIENT_ID` | `LumoAuth:Agent:ClientId` | Agent OAuth client ID | required for `LumoAgent` |
+| `AGENT_CLIENT_SECRET` | `LumoAuth:Agent:ClientSecret` | Agent OAuth client secret | required for `LumoAgent` |
+
+Every LumoAuth SDK reads the same variables, so one `.env` file can serve services that are written in different languages.
+
+## Guides
+
+### Check permissions
+
+Use permission checks for role-based access control: "does this user hold `document.edit`?" A permission comes from the user's roles, including roles inherited through groups.
 
 ```csharp
-// RBAC: does this user hold the permission?
+using LumoAuth.Models;
+
+// One permission, as a yes or no answer
 bool canEdit = await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser(userId));
-bool canPublish = await lumo.Permissions.CheckAllAsync(["document.edit", "document.publish"], CheckOptions.ForUser(userId));
+
+// One permission, with the full answer
 PermissionCheck detail = await lumo.Permissions.CheckDetailedAsync("document.edit", CheckOptions.ForUser(userId));
 
-// ReBAC (Zanzibar): is there a relationship between a subject and an object?
+// Several permissions in one round trip
+PermissionBulkCheck bulk = await lumo.Permissions.CheckBulkAsync(["document.edit", "document.delete"], CheckOptions.ForUser(userId));
+bool canDelete = bulk.Allowed("document.delete");
+
+// Any one of them, or all of them
+bool canPublish = await lumo.Permissions.CheckAllAsync(["document.edit", "document.publish"], CheckOptions.ForUser(userId));
+bool canSee = await lumo.Permissions.CheckAnyAsync(["document.read", "document.admin"], CheckOptions.ForUser(userId));
+```
+
+Leave out `CheckOptions` to ask about the caller, which is the key owner or the token's user. To ask about someone else, pass one of these:
+
+- `CheckOptions.ForUser(userId)` names a user. The value is the user's LumoAuth ID: the UUID that is the `sub` of the user's tokens. An email address or your application's own user ID does not work.
+- `CheckOptions.ForAgent(agentId)` names an agent by its `agt_…` ID.
+
+The SDK sends the choice as `"subject": {"type": "user", "id": "…"}`. A check about another subject needs the `authz:check` scope (an API key can hold it) or the `authz.check` permission. Without either one, the server answers 403 with the code `INSUFFICIENT_PERMISSIONS`. An ID that the organization does not have gets a 404 with the code `SUBJECT_NOT_FOUND`. Each answer carries `SubjectType` and `SubjectId`, so you can confirm which subject was checked.
+
+`CheckOptions.WithContext(new { ... })` sends extra context that policies can read.
+
+To list everything that the caller may do, call `ListAsync` or `ListSlugsAsync`. These calls need a user access token that has the `authz:read` scope:
+
+```csharp
+using var asUser = lumo.WithAccessToken(userAccessToken);
+IReadOnlyList<string> slugs = await asUser.Permissions.ListSlugsAsync();
+PermissionList all = await asUser.Permissions.ListAsync();   // each Permission has Slug, Description and Source
+```
+
+### Check relationships (Zanzibar)
+
+Use relationship checks when access depends on a link between a subject and an object, such as "Bob is a viewer of this document". Objects and subjects are written as `type:id`, and a set of subjects is written as `type:id#relation`.
+
+```csharp
 bool canView = await lumo.Zanzibar.IsViewerAsync("document:readme", "user:bob");
 bool related = await lumo.Zanzibar.CheckAsync("folder:q4", "member", "group:finance#member");
-ZanzibarUsersetNode tree = await lumo.Zanzibar.ExpandAsync("document:readme", "viewer");
+ZanzibarCheck detail = await lumo.Zanzibar.CheckDetailedAsync("document:readme", "editor", "user:bob");
 
-// ABAC: does policy allow this action given attributes and context?
-// ip / userAgent / requestMethod / requestPath describe the request LumoAuth received;
-// forward the end user's values under "pep" (policies read pep.ip).
-AbacDecision decision = await lumo.Abac.CheckAsync(new AbacCheck("document", "read", "doc-123") { Context = new { pep = new { ip = clientIp } } });
+// Who has the viewer relation, directly or through other relations?
+ZanzibarUsersetNode tree = await lumo.Zanzibar.ExpandAsync("document:readme", "viewer");
+IReadOnlyList<string> everyone = tree.AllSubjects();
+```
+
+`IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync`, `IsMemberAsync` and `IsAdminAsync` are shortcuts for `CheckAsync` with that relation. A check about a subject other than the caller needs the `authz:check` scope.
+
+### Check attribute-based policies (ABAC)
+
+Use ABAC when a decision depends on attributes, such as the user's department, the document's classification or the time of day. The ABAC routes need a **user access token** that has `abac:read` for checks and reads, or `abac:write` for writes. They do not accept organization API keys.
+
+```csharp
+using var asUser = lumo.WithAccessToken(userAccessToken);
+
+AbacDecision decision = await asUser.Abac.CheckAsync(new AbacCheck("document", "read", "doc-123")
+{
+    Context = new { pep = new { ip = clientIp } },
+});
+
 if (!decision.Allowed)
 {
-    logger.LogInformation("denied: {Reason} ({Policies})", decision.Reason, decision.MatchedPolicies);
+    logger.LogInformation("Denied: {Reason}", decision.Reason);   // MatchedPolicies lists the policies that applied
 }
 ```
 
-Need more than one answer at a time? `CheckBulkAsync`, `CheckAnyAsync`, `CheckAllAsync` and `Abac.CheckBulkAsync` take lists and make a single round trip.
+LumoAuth fills in `ip`, `userAgent`, `requestMethod` and `requestPath` from the request that it received, which is your server's call. If you send values under those names, LumoAuth keeps them under `pep` instead. To pass the end user's IP address, send it as `pep.ip` and write your policies against `pep.ip`.
 
-### Users and tokens
+`Context` is sent to LumoAuth as the check's environment, which is the set of attributes that your policies read under `environment`.
+
+A bulk check evaluates up to 100 checks in one call. The server applies **one** environment to every check in the call. Pass it as the second argument, or give every check the same `Context`. Checks with different contexts make the SDK throw `LumoAuthValidationException`; send those as separate `CheckAsync` calls instead.
+
+```csharp
+IReadOnlyList<AbacDecision> many = await asUser.Abac.CheckBulkAsync(
+    [new AbacCheck("document", "read", "doc-1"), new AbacCheck("document", "edit", "doc-1")],
+    new { pep = new { ip = clientIp } });                                                   // one environment for both checks
+
+foreach (AbacDecision d in many)
+{
+    Console.WriteLine($"{d.Index}: {d.Action} → {d.Allowed} {d.Error}");                 // Error is set when the server could not evaluate that entry
+}
+```
+
+Other ABAC calls:
+
+```csharp
+IReadOnlyDictionary<string, JsonElement> mine = await asUser.Abac.MyAttributesAsync();
+IReadOnlyDictionary<string, JsonElement> doc = await asUser.Abac.ResourceAttributesAsync("document", "doc-123");
+IReadOnlyList<AbacAttributeDefinition> defs = await asUser.Abac.AttributeDefinitionsAsync(AttributeType.User);
+
+await asUser.Abac.SetUserAttributeAsync("user_42", "department", "finance");              // abac:write and the abac.manage permission
+await asUser.Abac.SetResourceAttributeAsync("document", "doc-123", "classification", "internal");
+```
+
+### Sign users in
+
+There are two ways to sign users in. In ASP.NET Core, use the OpenID Connect handler, which is described in [Use LumoAuth in ASP.NET Core](#sign-users-in-with-openid-connect). Anywhere else, use `AuthorizationCodeFlow`. It runs the authorization-code flow with PKCE and does not depend on a web framework. It suits minimal APIs with their own session store, Blazor Server and desktop apps with a loopback listener.
+
+```csharp
+using LumoAuth.Web;
+
+var flow = new AuthorizationCodeFlow(lumo, clientId, "https://app.example.com/callback")
+{
+    ClientSecret = clientSecret,             // leave it out for a public client
+    Scope = "openid profile email",          // add authz:read to list the user's permissions
+};
+
+// GET /login: remember the pending login, then send the browser to LumoAuth
+AuthorizationCodeFlow.PendingLogin pending = flow.Start(returnTo);
+session.Set("login", pending);
+return Results.Redirect(pending.AuthorizationUrl);
+
+// GET /callback?code=…&state=…: finish the login
+AuthorizationCodeFlow.SignedIn user = await flow.CompleteAsync(session.Get<AuthorizationCodeFlow.PendingLogin>("login"), callbackQuery);
+session.Set("user", user);
+return Results.Redirect(AuthorizationCodeFlow.SanitizeReturnTo(pending.ReturnTo, "/"));
+```
+
+`CompleteAsync` checks the `state` value, exchanges the code and loads the user's profile. The `SignedIn` record holds `User` (a `UserInfo`), `Tokens` and `ExpiresAt`. After sign-in:
+
+```csharp
+LumoAuthClient asUser = flow.ClientFor(user);                       // calls LumoAuth with the user's own token
+if (user.Expired && await flow.RefreshAsync(user) is { } renewed)   // renew with the refresh token
+{
+    session.Set("user", renewed);
+}
+await flow.RevokeAsync(user);                                       // on sign-out
+```
+
+`SanitizeReturnTo` accepts only local paths, so a `returnTo` value cannot send the user to another site.
+
+The lower-level token calls are on `lumo.Auth`:
 
 ```csharp
 UserInfo me = await lumo.Auth.UserInfoAsync(userAccessToken);
-me.Sub; me.Email; me.Roles;                     // typed where the shape is stable
-me.Claim("department")?.GetString();           // JsonElement? for anything else
-me.Raw;                                         // every field the server sent
+string? email = me.Email;                                   // typed properties where the shape is stable
+string? dept = me.Claim("department")?.GetString();         // any other claim
+JsonElement raw = me.Raw;                                   // every field that the server sent
 
 TokenResponse svc = await lumo.Auth.ClientCredentialsAsync(clientId, clientSecret, ["read:documents"]);
 TokenResponse fresh = await lumo.Auth.RefreshTokenAsync(new RefreshTokenRequest(refreshToken, clientId, clientSecret));
 await lumo.Auth.RevokeAsync(new RevokeRequest(token) { ClientId = clientId, ClientSecret = clientSecret });
 ```
 
-### Handle errors
+### Use LumoAuth in ASP.NET Core
 
-Every exception extends `LumoAuthException` and carries the same stable `Code` as the other SDKs. Catch the base class for "anything went wrong", or a subclass for a decision you want to make.
+`LumoAuth.AspNetCore` registers the SDK as services and connects it to ASP.NET Core authentication and authorization. It works with controllers, minimal APIs, Razor Pages and Blazor Server.
 
-```
-LumoAuthException
-├── LumoAuthApiException                  any non-2xx: StatusCode, Body (JsonElement?), BodyField(name)
-│   ├── LumoAuthAuthenticationException   401  bad or missing credential
-│   ├── LumoAuthPermissionDeniedException 403  the caller may not do this
-│   ├── LumoAuthNotFoundException         404
-│   └── LumoAuthRateLimitException        429  RetryAfter is a TimeSpan?
-├── LumoAuthValidationException           bad input, or a response the SDK cannot use (Issues)
-├── LumoAuthConfigException               missing or invalid configuration
-├── LumoAuthNetworkException              transport failure or timeout (InnerException is the HttpRequestException)
-├── LumoAuthApprovalDeniedException       a human said no (Approval)
-├── LumoAuthApprovalTimeoutException      nobody answered in time
-└── LumoAuthBudgetExceededException       the agent's budget is spent (Budget)
+#### Configure the services
+
+```json
+{
+  "LumoAuth": {
+    "BaseUrl": "https://app.lumoauth.dev",
+    "OrgId": "acme-corp",
+    "ApiKey": "lmk_...",
+    "Timeout": "00:00:10",
+
+    "Login": {
+      "ClientId": "lumo_abc123",
+      "ClientSecret": "...",
+      "Scopes": ["openid", "profile", "email", "authz:read"],
+      "CallbackPath": "/signin-lumoauth"
+    },
+
+    "Agent": {
+      "ClientId": "...",
+      "ClientSecret": "..."
+    },
+
+    "AAuth": {
+      "AgentIdentifier": "https://my-agent.example.com",
+      "PrivateKeyPem": "-----BEGIN PRIVATE KEY-----\n..."
+    }
+  }
+}
 ```
 
 ```csharp
-try
-{
-    await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser(userId), ct);
-}
-catch (LumoAuthRateLimitException e) when (e.RetryAfter is { } delay)
-{
-    scheduler.RetryIn(delay);
-}
-catch (LumoAuthApiException e)
-{
-    logger.LogWarning("LumoAuth returned {Status}: {Message}", e.StatusCode, e.Message);
-}
+builder.Services.AddLumoAuth(builder.Configuration);
 ```
 
-Cancelling the `CancellationToken` you pass surfaces as the usual `OperationCanceledException`; a timeout the SDK imposed is a `LumoAuthNetworkException`.
+The extension methods are in three namespaces. `AddLumoAuth` and `LumoAuthDefaults` are in `LumoAuth.AspNetCore`. The authentication methods are in `LumoAuth.AspNetCore.Authentication`, and the authorization attributes and `ILumoAuthorization` are in `LumoAuth.AspNetCore.Authorization`.
 
-### Reach any endpoint
+Every setting falls back to the matching environment variable. You can also configure in code: `AddLumoAuth(o => { ... }).AddAgent(o => { ... })`.
 
-The namespaces cover the everyday surface. Everything else is one call away, with the same credentials, base URL and error mapping.
+| What you get | Registered by | When |
+|---|---|---|
+| `LumoAuthClient` singleton | `AddLumoAuth` | always |
+| `LumoAgent` singleton | `AddLumoAuth` or `.AddAgent()` | when `LumoAuth:Agent` exists or `AGENT_CLIENT_ID` is set |
+| `AAuthClient` singleton | `AddLumoAuth` or `.AddAAuthClient()` | when `LumoAuth:AAuth` exists |
+| `ILumoAuthorization` (scoped) | `AddLumoAuth` | always |
+| `[RequirePermission]`, `[RequireRelation]`, `[RequireAbac]` and the matching endpoint methods | `AddLumoAuth` | always |
+| Bearer tokens turned into a `ClaimsPrincipal` | `AddAuthentication().AddLumoAuthBearer()` | when you add it |
+| OpenID Connect sign-in with a cookie session | `AddLumoAuthWebAppAuthentication()` | when you add it and set `LumoAuth:Login:ClientId` |
+| A `lumoauth` health check entry | `AddHealthChecks().AddLumoAuth()` | when you add it |
+
+The SDK sends its requests through the named `HttpClient` called `LumoAuth`. To add retries and circuit breaking, configure that client: `services.AddHttpClient(LumoAuthDefaults.HttpClientName).AddStandardResilienceHandler()`.
+
+#### Protect an API with bearer tokens
 
 ```csharp
-JsonElement? page = await lumo.RequestJsonAsync("GET", lumo.OrgPath("/admin/users?page=2"));
-Invite? invite = await lumo.RequestAsync<Invite>("POST", lumo.OrgPath("/admin/invites"), new { email = "new@acme.com" });
-using HttpResponseMessage raw = await lumo.RequestRawAsync("GET", "/orgs/acme-corp/api/v1/export");
-
-// Prefer typed models for the whole REST API? Hand the generated client the same configuration.
-var cfg = await lumo.ApiClientConfigAsync();
-var apiConfig = new LumoAuth.ApiClient.Client.Configuration { BasePath = cfg.BasePath };
-foreach (var (name, value) in cfg.DefaultHeaders) apiConfig.DefaultHeaders[name] = value;
-var agents = new LumoAuth.ApiClient.Api.AgentsApi(cfg.HttpClient, apiConfig);
+builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();
+builder.Services.AddAuthorization();
 ```
 
----
-
-## AI agents
-
-### `LumoAgent`: an identity that looks after itself
-
-An agent authenticates with OAuth client credentials. `LumoAgent` fetches the token on first use, refreshes it a minute before it expires, and lets concurrent callers share a single refresh. You never see the token unless you ask for it.
+For each request with `Authorization: Bearer …`, the handler calls LumoAuth's UserInfo endpoint and builds a principal from the answer. The principal's name is the `sub` claim. Each role becomes a `roles` claim, each agent capability becomes a `capability` claim, and every other UserInfo claim keeps its own name. Standard ASP.NET Core authorization then works as usual:
 
 ```csharp
-var agent = new LumoAgent(new LumoAgentOptions
+app.MapGet("/admin", () => "…").RequireAuthorization(new AuthorizeAttribute { Roles = "admin" });
+app.MapGet("/tools/search", () => "…")
+   .RequireAuthorization(p => p.RequireClaim(LumoAuthDefaults.CapabilityClaimType, "tool:search_web"));
+
+app.MapGet("/api/me", (ClaimsPrincipal user) => new
+{
+    sub = user.GetLumoAuthSubject(),
+    agent = user.IsLumoAgent(),
+    capabilities = user.GetCapabilities(),
+}).RequireAuthorization();
+```
+
+`AddLumoAuthBearer(o => o.PermissionsAsClaims = true)` also adds a `permission` claim for each granted permission. It makes one extra request per token, and the token needs the `authz:read` scope. A rejected token gives 401. If LumoAuth cannot be reached, authentication fails and the handler logs a warning.
+
+#### Sign users in with OpenID Connect
+
+```csharp
+builder.Services.AddLumoAuth(builder.Configuration);
+builder.Services.AddLumoAuthWebAppAuthentication(builder.Configuration);   // reads LumoAuth:Login
+```
+
+This call registers a cookie session as the default scheme and LumoAuth as the OpenID Connect challenge. The handler uses the authorization-code flow with PKCE, reads the discovery document at `{BaseUrl}/orgs/{OrgId}/api/v1/.well-known/openid-configuration`, and saves the tokens for later checks. Register `https://your-app/signin-lumoauth` as a redirect URI on the OAuth client. A signed-out request to an `[Authorize]` endpoint is redirected to LumoAuth.
+
+To sign out of both the cookie session and LumoAuth:
+
+```csharp
+await HttpContext.SignOutAsync(LumoAuthDefaults.CookieScheme);
+await HttpContext.SignOutAsync(LumoAuthDefaults.OpenIdConnectScheme);
+```
+
+The `Login` section accepts `ClientId`, `ClientSecret`, `Scopes` (default `openid`, `profile`, `email`), `CallbackPath` (default `/signin-lumoauth`), `SignedOutCallbackPath`, `SignedOutRedirectUri`, `GetClaimsFromUserInfoEndpoint` and `SaveTokens`. Add `authz:read` to `Scopes` when the app lists the user's permissions or reads roles from `Agents.MeAsync`. Add `abac:read` when the app uses `[RequireAbac]`.
+
+If your app already calls `AddAuthentication` and registers a cookie scheme, use `.AddLumoAuthOpenIdConnect()` on the `AuthenticationBuilder` instead.
+
+#### Authorize endpoints and controllers
+
+The three attributes, and the matching endpoint methods, run a live LumoAuth check for each request:
+
+```csharp
+[RequirePermission("document.edit")]                                      // RBAC: one permission
+public IActionResult Edit(string id) { … }
+
+[RequirePermission("document.edit", "document.publish", Mode = RequirementMode.Any)]
+public IActionResult Publish(string id) { … }
+
+[RequireRelation("editor", "document:{id}")]                              // Zanzibar; {id} comes from the route
+public IActionResult Rename(string id, string title) { … }
+
+[RequireAbac("document", "delete", "{id}")]                               // ABAC decision
+public IActionResult Delete(string id) { … }
+
+// Minimal APIs
+app.MapGet("/documents/{id}", GetDocument).RequireRelation("viewer", "document:{id}");
+
+// Named policies, for [Authorize(Policy = "CanPublish")]
+builder.Services.AddAuthorization(o =>
+    o.AddLumoAuthPermissionPolicy("CanPublish", RequirementMode.Any, "document.publish", "document.admin"));
+```
+
+Which credential runs the check depends on the authentication scheme:
+
+- **The scheme saved the caller's access token.** Both LumoAuth schemes do this. The check runs with that token, so it asks about the caller. `[RequireAbac]` needs the `abac:read` scope on this token.
+- **No token was saved.** The check runs with the configured API key and names the signed-in user as the subject. That subject is the principal's `sub` claim, which is the user's LumoAuth ID for a LumoAuth sign-in. A principal whose `sub` is `agent_<id>` is checked as that agent. The API key then needs the `authz:check` scope. `[RequireAbac]` cannot work this way, because the ABAC routes do not accept API keys.
+
+A missing permission gives 403, and a request without a signed-in principal gives 401. If LumoAuth cannot be reached, the request is denied with 403 and a warning is logged. It never fails with a 500.
+
+For decisions inside a handler, inject `ILumoAuthorization`:
+
+```csharp
+app.MapDelete("/documents/{id}", async (string id, ILumoAuthorization authz) =>
+    await authz.IsOwnerAsync($"document:{id}") ? Results.NoContent() : Results.Forbid());
+```
+
+It offers `CanAsync`, `CanAllAsync`, `CanAnyAsync`, `HasRelationAsync`, `IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync` and `AbacAsync`. `GetPrincipalAsync` returns the resolved name and a `LumoAuthClient` that acts as that user. The same credential rules apply as for the attributes.
+
+#### Add a health check
+
+```csharp
+builder.Services.AddHealthChecks().AddLumoAuth();
+app.MapHealthChecks("/health");
+```
+
+The `lumoauth` entry requests your organization's OpenID configuration document. It reports healthy when LumoAuth answers. When the request fails, the entry's data includes the SDK error code.
+
+### Build an AI agent
+
+An agent signs in with OAuth client credentials. `LumoAgent` fetches the token on first use and refreshes it one minute before it expires. Concurrent callers share a single refresh.
+
+```csharp
+using var agent = new LumoAgent(new LumoAgentOptions
 {
     ClientId = Environment.GetEnvironmentVariable("AGENT_CLIENT_ID"),
     ClientSecret = Environment.GetEnvironmentVariable("AGENT_CLIENT_SECRET"),
@@ -252,26 +578,31 @@ var agent = new LumoAgent(new LumoAgentOptions
     Scopes = ["agent:act", "read:documents"],
 });
 
-AgentIdentity who = await agent.IdentityAsync();                 // cached; IdentityAsync(refresh: true) refreshes
+AgentIdentity who = await agent.IdentityAsync();                 // cached; IdentityAsync(refresh: true) reloads it
 IReadOnlyList<string> caps = await agent.CapabilitiesAsync();
 bool canSearch = await agent.HasCapabilityAsync("tool:search_web");
+AgentBudget budget = await agent.BudgetAsync();                  // MaxTokensPerDay, TokensUsedToday, Exhausted
 
 AgentAskResult verdict = await agent.AskAsync("delete_file", new { path = "/finance/q4.xlsx" });
-verdict.Allowed; verdict.Reason; verdict.AuditId;
+// verdict.Allowed, verdict.Reason and verdict.AuditId
 
-string bearer = await agent.GetAccessTokenAsync();                // for calls you make yourself
+string bearer = await agent.GetAccessTokenAsync();                // for requests that you make yourself
 ```
 
-Guard rails read as statements of intent and throw the matching exception when they fail:
+`AskAsync` and `IsAllowedAsync` send the context to LumoAuth's Ask API. As with ABAC, LumoAuth sets `ip`, `userAgent`, `requestMethod` and `requestPath` itself, and it keeps any values that you send under those names under `pep`.
+
+Two guard methods throw when their condition fails:
 
 ```csharp
-await agent.RequireCapabilityAsync("tool:send_email");   // LumoAuthPermissionDeniedException
+await agent.RequireCapabilityAsync("tool:send_email");   // LumoAuthPermissionDeniedException, decided locally
 await agent.CheckBudgetAsync();                          // LumoAuthBudgetExceededException
 ```
 
-### Human-in-the-loop approvals
+`LumoAgent` exposes the namespaces that an agent uses: `Agents`, `Approvals`, `Jit`, `Delegation`, `Mcp` and `Permissions`. `agent.Client` is the underlying `LumoAuthClient`.
 
-Some actions should wait for a person. `RequireAsync` creates the approval, pushes it to the approver, polls until it is answered, and returns the result or throws.
+### Ask a human for approval
+
+Some actions need a person's approval first. `RequireAsync` creates the approval request, which LumoAuth sends to the user's phone. It then polls until the user answers, and returns the result or throws.
 
 ```csharp
 try
@@ -281,11 +612,11 @@ try
         TaskId = "wire-2026-10-08-001",
         Reason = "Wire $4,500 to vendor INV-7741",
         OnBehalfOf = "ada@acme.com",
-        Impact = ApprovalImpact.High,
+        Impact = ApprovalImpact.High,                         // Low, Medium (the default), High or Critical
         Meta = new { amount = 4500, vendor = "INV-7741" },
     }, new WaitOptions(TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(3)), ct);
 
-    await WireAsync(approval.Token);              // the approval token authorises the side effect
+    await WireAsync(approval.Token);                          // the approval token authorizes the action
 }
 catch (LumoAuthApprovalDeniedException e)
 {
@@ -293,15 +624,22 @@ catch (LumoAuthApprovalDeniedException e)
 }
 catch (LumoAuthApprovalTimeoutException)
 {
-    Notify("No answer within 3 minutes; the wire was not sent.");
+    Notify("No answer within 3 minutes, so the wire was not sent.");
 }
 ```
 
-Prefer to poll yourself? `CreateAsync` returns immediately and `StatusAsync` / `WaitForAsync` pick the approval up by token later, even from a different process.
+By default, the SDK polls every 1.5 seconds for up to 90 seconds. A request that is still pending at the deadline, or that expired on the server, throws `LumoAuthApprovalTimeoutException`.
 
-### Just-in-Time permissions
+To poll yourself, call `CreateAsync`. It returns at once with a pending `ApprovalResult` whose `Token` identifies the request. Later, `StatusAsync(token)` or `WaitForAsync(token)` reads the state, even from a different process. `StatusAsync` only reads, so a front end can safely poll it.
 
-A JIT task scopes permissions to one unit of work. Closing the task revokes every token issued under it, so `JitContext` is `IAsyncDisposable` and an `await using` block is the whole lifecycle.
+Two server rules apply to approvals:
+
+- An agent token that was created with the portal's "test token" button cannot create approvals. The server answers 403 with `test_token_not_accepted`.
+- When the user has no enrolled device, the server sends the user a plain email with no sign-in link. It answers 202 with the status `email_fallback_sent` and no approval token. See [Troubleshooting](#troubleshooting) for how the SDK reports this case.
+
+### Request Just-in-Time permissions
+
+A JIT task limits permissions to one unit of work. When the task completes, LumoAuth revokes every token that was issued under it. `JitContext` is `IAsyncDisposable`, so an `await using` block covers the whole lifecycle.
 
 ```csharp
 await using var jit = new JitContext(agent);
@@ -318,43 +656,66 @@ if (grant.IsApproved)
 }
 ```
 
-`CallWithEscalationAsync` goes one step further: it makes the call, and if the resource answers 403 with an `Insufficient-Authorization-Details` challenge, it requests exactly those permissions, waits for the decision and retries.
+The permission request uses RFC 9396 `authorization_details`. LumoAuth approves low-risk requests at once. Higher-risk requests go to a human reviewer, and `RequestPermissionAsync` polls every 5 seconds for up to 5 minutes by default. A result that is still pending after the wait means that the wait timed out, not that the request was denied. Set `WaitForDecision = false` in `RequestOptions` to poll yourself with `StatusAsync`.
 
-### Delegation: act on behalf of a user
+`CallWithEscalationAsync(method, url)` makes the call with the agent's own token first. If the resource server answers 403 with an `Insufficient-Authorization-Details` header, the method requests exactly those permissions, waits for the decision and retries once with the JIT token. When the request is not approved, you get the original 403 response.
 
-Chain of agency over RFC 8693 token exchange. The user consents once; the agent then holds a token that says who it is *and* who it acts for, and can hand a narrower token to a sub-agent.
+`DelegateOnBehalfOfAsync(userToken)` makes later requests act for a user. `EvaluateTaskAsync` reports the task's outcome. Disposing the context calls `CompleteTaskAsync`.
 
-The lower-level `lumo.Auth.TokenExchangeAsync(new TokenExchangeRequest(...))` declares what it exchanges through `SubjectTokenType` / `ActorTokenType`: `AuthResource.TokenTypeAccessToken` (the default), `TokenTypeJwt` (an at+jwt access token or an external workload JWT), `TokenTypeIdToken` (an OpenID Connect ID token) or `TokenTypeRefreshToken` (not accepted as the subject when an agent acts on a user's behalf). The server refuses a token that does not match its declared type. `Resource` (or `lumo.Delegation.ExchangeForResourceAsync(...)`) sets the RFC 8707 resource indicator, an https URL that becomes the token's `aud`; without it an on-behalf-of token is bound to the agent's own id, and LumoAuth does not bind `aud` from `Audience`.
+Human reviewers list pending requests with `lumo.Jit.PendingAsync()`. That call needs a user access token with the `jit:approve` scope. Agent and JIT tokens cannot call it.
+
+### Act on behalf of a user
+
+Delegation uses RFC 8693 token exchange. The user consents once. The agent then holds a token that names both the agent and the user that it acts for. The agent can pass a narrower token to a sub-agent.
 
 ```csharp
 var chain = new DelegationChain(agent, "https://agent.example.com/callback");
 
 string consentUrl = chain.ConsentUrl("session-1", ["read:documents"]);
-// … send the user there; your callback receives ?code=… …
+// Send the user to consentUrl. Your callback receives ?code=…
 await chain.HandleConsentCallbackAsync("session-1", code);
 
 JsonElement? docs = await chain.RequestJsonAsync("session-1", "GET", "/orgs/acme-corp/api/v1/documents");
+
 string childToken = await chain.DelegateToSubAgentAsync("session-1", summariserToken, ["read:documents"]);
-IReadOnlyList<string> actors = DelegationChain.ActorChain(childToken);   // ["agent:summariser", "agent:assistant"]
+IReadOnlyList<string> actors = DelegationChain.ActorChain(childToken);   // outermost actor first
 
 await chain.RevokeAsync("session-1");
 ```
 
-### Calling MCP servers
+LumoAuth limits a delegation chain to `DelegationResource.MaxDelegationDepth` (3) agents. If you already hold the user's token, call `chain.SetUserToken(sessionId, accessToken)` instead of the consent steps.
+
+The lower-level call is `lumo.Auth.TokenExchangeAsync(new TokenExchangeRequest(subjectToken) { ... })`. Its main settings are:
+
+- **`SubjectTokenType` and `ActorTokenType`** declare the kind of token that you send:
+  - `AuthResource.TokenTypeAccessToken` is the default.
+  - `TokenTypeJwt` is for an at+jwt access token or an external workload JWT.
+  - `TokenTypeIdToken` is for an OpenID Connect ID token.
+  - `TokenTypeRefreshToken` is for a refresh token. The server does not accept a refresh token as the subject when an agent acts on a user's behalf.
+- **`Resource`** is an RFC 8707 resource indicator, which is an https URL. It becomes the issued token's `aud`. `lumo.Delegation.ExchangeForResourceAsync(...)` sets it for you. Without it, an on-behalf-of token is bound to the agent's own ID. LumoAuth does not take `aud` from `Audience`.
+
+The server checks the token against its declared type and answers `invalid_grant` on a mismatch. The subject must also still be active. A deactivated or blocked user, or a suspended agent, gives `invalid_grant`. A JIT task token is never accepted as the subject.
+
+### Get tokens for MCP servers
+
+An MCP token is limited to one secured MCP server:
 
 ```csharp
-string token = await agent.McpTokenAsync("server_123");                      // audience-scoped to that MCP server
+string token = await agent.McpTokenAsync("server_123");
 McpToken detail = await agent.Mcp.TokenDetailedAsync("server_123", await agent.GetAccessTokenAsync());
+// detail.AccessToken, detail.TokenType, detail.ExpiresIn and detail.Scope
 ```
 
-### AAuth: cryptographic agent identity
+### Give an agent a signing key (AAuth)
 
-AAuth gives an agent a key pair instead of a shared secret. Every request is signed (RFC 9421), tokens are bound to the key (proof of possession), and anyone can discover the agent's public key from its identifier.
+AAuth gives an agent a key pair instead of a shared secret. The agent signs every request with RFC 9421 HTTP message signatures. Its tokens are bound to the key, which is called proof of possession. Anyone can find the agent's public key from its identifier.
 
 ```csharp
+using LumoAuth.AAuth;
+
 Keypair keypair = AAuthKeys.GenerateKeypair("key-1");
-// publish keypair.Jwks at https://my-agent.example.com/.well-known/jwks.json
-// keep keypair.PrivateKeyPem in your secret store
+// Publish keypair.Jwks at https://my-agent.example.com/.well-known/jwks.json.
+// Keep keypair.PrivateKeyPem in your secret store.
 
 using var client = new AAuthClient(new AAuthClientOptions
 {
@@ -366,24 +727,37 @@ using var client = new AAuthClient(new AAuthClientOptions
 AAuthTokenResponse grant = await client.RequestAuthTokenAsync(resourceToken, "read write", agentToken);
 if (grant.AuthorizationRequired)
 {
-    Redirect(grant.AuthorizationUri!);                              // a human consents in the browser
+    // A person must consent in the browser first.
+    Redirect(grant.AuthorizationUri!);
     grant = await client.ExchangeCodeAsync(code, redirectUri, agentToken);
 }
 
 using HttpResponseMessage res = await client.SignedRequestAsync("POST", "https://api.example.com/v1/items", grant.AuthToken!, body);
 ```
 
-Signing lower-level requests yourself? `client.SignRequest(method, url, options)` returns the `Signature`, `Signature-Input` and `Content-Digest` headers to attach. Keys from a store or HSM plug in through `AAuthPrivateKey.FromRsa(rsa)`.
+The client offers these calls:
 
-### Verifying AAuth tokens on a resource server
+| Call | What it does |
+|---|---|
+| `RequestAuthTokenAsync` | Requests an auth token for a resource. |
+| `ExchangeCodeAsync` | Finishes the request after the user consents. |
+| `ExchangeTokenAsync` | Exchanges an auth token for another resource. |
+| `RefreshAsync` | Gets a new auth token with a refresh token and a fresh resource token. |
+| `RevokeAsync` | Revokes an auth token or a refresh token. |
+| `DiscoverIssuerAsync`, `DiscoverAgentsAsync`, `DiscoverResourceAsync` | Read the metadata documents. |
+| `JwksAsync` | Reads the issuer's signing keys. |
 
-The other side of the handshake: an API or MCP server that accepts agent tokens. Verification is local against the issuer's JWKS, which `JwksCache` fetches once and refreshes on key rotation.
+To sign a request that you send yourself, call `client.SignRequest(method, url, options)`. It returns the `Signature`, `Signature-Input` and `Content-Digest` headers to attach. A key from a store or an HSM can be passed through `AAuthPrivateKey.FromRsa(rsa)`. LumoAuth accepts agent tokens with a lifetime between 60 seconds and 24 hours.
+
+### Verify AAuth tokens on a resource server
+
+An API or MCP server that accepts agent tokens verifies them locally against the issuer's keys. `JwksCache` fetches the keys once and fetches them again when the keys rotate.
 
 ```csharp
 var keys = new JwksCache("https://app.lumoauth.dev/orgs/acme-corp/api/v1");
 
 AAuthClaims claims = await AAuthVerifier.VerifyAuthTokenAsync(bearer, await keys.VerifyOptionsAsync("https://api.example.com"));
-claims.VerifyProofOfPossession(new IncomingRequest(method, uri, headers, body));   // signed by the key the token is bound to
+claims.VerifyProofOfPossession(new IncomingRequest(method, uri, headers, body));   // checks the request signature
 
 if (!claims.HasScope("write"))
 {
@@ -391,250 +765,206 @@ if (!claims.HasScope("write"))
 }
 ```
 
-On ASP.NET Core, `await Request.ToIncomingRequestAsync()` builds the `IncomingRequest` from the current `HttpRequest`.
-
----
-
-## Sign-in by hand
-
-A framework-neutral authorization-code flow with PKCE, for apps that do not use the ASP.NET Core OpenID Connect handler: minimal APIs with their own session store, Blazor Server, desktop apps with a loopback listener. Store `PendingLogin` between the two steps; store `SignedIn` once the user is back.
+In ASP.NET Core, register the cache once and build the `IncomingRequest` from the current request:
 
 ```csharp
-var flow = new AuthorizationCodeFlow(lumo, clientId, "https://app.example.com/callback")
-{
-    ClientSecret = clientSecret,             // omit for public clients
-    Scope = "openid profile email",
-};
+builder.Services.AddSingleton(new JwksCache("https://app.lumoauth.dev/orgs/acme-corp/api/v1"));
 
-// GET /login
-AuthorizationCodeFlow.PendingLogin pending = flow.Start(returnTo);
-session.Set("login", pending);
-return Results.Redirect(pending.AuthorizationUrl);
-
-// GET /callback?code=…&state=…
-AuthorizationCodeFlow.SignedIn user = await flow.CompleteAsync(session.Get<PendingLogin>("login"), QueryAsDictionary(Request.Query));
-session.Set("user", user);
-return Results.Redirect(AuthorizationCodeFlow.SanitizeReturnTo(pending.ReturnTo, "/"));
-
-// later
-user.User.Email;
-LumoAuthClient asUser = flow.ClientFor(user);      // calls LumoAuth with the user's own token
-if (await flow.RefreshAsync(user) is { } renewed) session.Set("user", renewed);
-```
-
----
-
-## ASP.NET Core
-
-`LumoAuth.AspNetCore` turns the SDK into services and plugs it into ASP.NET Core authentication and authorization. It targets .NET 8 and works with any ASP.NET Core 8+ app: controllers, minimal APIs, Razor Pages and Blazor Server.
-
-### Configure
-
-```json
-{
-  "LumoAuth": {
-    "BaseUrl": "https://app.lumoauth.dev",       // or LUMOAUTH_URL
-    "OrgId": "acme-corp",                         // or LUMOAUTH_ORG_ID
-    "ApiKey": "lmk_...",                          // or LUMOAUTH_API_KEY
-    "Timeout": "00:00:10",
-
-    "Login": {                                    // browser sign-in (AddLumoAuthWebAppAuthentication)
-      "ClientId": "lumo_abc123",
-      "ClientSecret": "...",                      // omit for a public client (PKCE only)
-      "Scopes": ["openid", "profile", "email"],
-      "CallbackPath": "/signin-lumoauth"
-    },
-
-    "Agent": {                                    // LumoAgent singleton
-      "ClientId": "...",                          // or AGENT_CLIENT_ID
-      "ClientSecret": "..."                       // or AGENT_CLIENT_SECRET
-    },
-
-    "AAuth": {                                    // AAuthClient singleton
-      "AgentIdentifier": "https://my-agent.example.com",
-      "PrivateKeyPem": "-----BEGIN PRIVATE KEY-----\n..."
-    }
-  }
-}
-```
-
-```csharp
-builder.Services.AddLumoAuth(builder.Configuration);
-```
-
-Every setting also works in code (`AddLumoAuth(o => { ... }).AddAgent(o => { ... })`), and the same `LUMOAUTH_*` / `AGENT_*` environment variables fill in whatever the configuration leaves out, so one `.env` serves a polyglot stack.
-
-### What you get
-
-| Feature | Provided by | Switches on when |
-|---|---|---|
-| `LumoAuthClient` singleton | `AddLumoAuth` | always |
-| `LumoAgent` singleton | `AddLumoAuth` / `.AddAgent()` | `LumoAuth:Agent:ClientId` or `AGENT_CLIENT_ID` is set |
-| `AAuthClient` singleton | `AddLumoAuth` / `.AddAAuthClient()` | `LumoAuth:AAuth:AgentIdentifier` is set |
-| `ILumoAuthorization` (scoped) | `AddLumoAuth` | always |
-| `[RequirePermission]`, `[RequireRelation]`, `[RequireAbac]`, `.RequirePermission(...)` on endpoints | `AddLumoAuth` | always (the policy provider wraps the default one) |
-| Bearer tokens resolved to a principal | `AddAuthentication().AddLumoAuthBearer()` | you add it |
-| OpenID Connect sign-in with a cookie session | `AddLumoAuthWebAppAuthentication()` | you add it and set `LumoAuth:Login:ClientId` |
-| `/health` entry | `AddHealthChecks().AddLumoAuth()` | you add it |
-
-The SDK's requests go through the named `HttpClient` `LumoAuth`, so `services.AddHttpClient(LumoAuthDefaults.HttpClientName).AddStandardResilienceHandler()` adds retries and circuit breaking without touching the SDK.
-
-### Protect an API with bearer tokens
-
-```csharp
-builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();
-builder.Services.AddAuthorization();
-```
-
-Requests with a LumoAuth access token get an authenticated principal whose name is the subject and whose claims are `roles` (one per role), `capability` (one per agent capability) and every other UserInfo claim under its own name, so plain ASP.NET Core authorization works unchanged:
-
-```csharp
-app.MapGet("/admin", () => "…").RequireAuthorization(new AuthorizeAttribute { Roles = "admin" });
-app.MapGet("/tools/search", () => "…").RequireAuthorization(p => p.RequireClaim(LumoAuthDefaults.CapabilityClaimType, "tool:search_web"));
-
-app.MapGet("/api/me", (ClaimsPrincipal user) => new { sub = user.GetLumoAuthSubject(), agent = user.IsLumoAgent(), caps = user.GetCapabilities() })
-   .RequireAuthorization();
-```
-
-Set `o.PermissionsAsClaims = true` in `AddLumoAuthBearer(o => …)` to also issue a `permission` claim per granted permission (one extra request per token).
-
-### Sign users in with LumoAuth
-
-```csharp
-builder.Services.AddLumoAuth(builder.Configuration);
-builder.Services.AddLumoAuthWebAppAuthentication(builder.Configuration);   // reads LumoAuth:Login
-```
-
-That registers a cookie session as the default scheme and LumoAuth as the OpenID Connect challenge (authorization code + PKCE, discovery from your organization's issuer, tokens saved for later checks). Register `https://your-app/signin-lumoauth` as a redirect URI on the OAuth client. An unauthenticated request to an `[Authorize]` endpoint redirects to LumoAuth; `HttpContext.SignOutAsync()` ends both the cookie and the LumoAuth session.
-
-Already have `AddAuthentication` and a cookie scheme? Use the lower-level `.AddLumoAuthOpenIdConnect()` on the `AuthenticationBuilder` instead.
-
-### Authorize endpoints and controllers
-
-All three styles are backed by live LumoAuth checks. Checks run under the caller's own token when the authentication scheme saved one (both LumoAuth schemes do), otherwise with the API key on behalf of the signed-in principal.
-
-```csharp
-[RequirePermission("document.edit")]                                      // RBAC, one permission
-public IActionResult Edit(string id) { … }
-
-[RequirePermission("document.edit", "document.publish", Mode = RequirementMode.Any)]
-public IActionResult Publish(string id) { … }
-
-[RequireRelation("editor", "document:{id}")]                              // Zanzibar relation; {id} comes from the route
-public IActionResult Rename(string id, string title) { … }
-
-[RequireAbac("document", "delete", "{id}")]                               // ABAC decision
-public IActionResult Delete(string id) { … }
-
-// Minimal APIs
-app.MapGet("/documents/{id}", GetDocument).RequireRelation("viewer", "document:{id}");
-
-// Named policies, for [Authorize(Policy = "CanPublish")]
-builder.Services.AddAuthorization(o => o.AddLumoAuthPermissionPolicy("CanPublish", RequirementMode.Any, "document.publish", "document.admin"));
-```
-
-A missing permission is a 403; no signed-in principal is a 401; a LumoAuth outage denies (403) and logs a warning rather than failing the request with a 500.
-
-For decisions inside handlers, inject `ILumoAuthorization`:
-
-```csharp
-app.MapDelete("/documents/{id}", async (string id, ILumoAuthorization authz) =>
-    await authz.IsOwnerAsync($"document:{id}") ? Results.NoContent() : Results.Forbid());
-```
-
-It exposes `CanAsync`, `CanAllAsync`, `CanAnyAsync`, `HasRelationAsync`, `IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync`, `AbacAsync` and `GetPrincipalAsync` (the resolved name plus a `LumoAuthClient` credentialed as that user).
-
-### Verify AAuth tokens in an endpoint
-
-```csharp
 app.MapPost("/v1/items", async (HttpRequest request, JwksCache keys) =>
 {
-    var claims = await AAuthVerifier.VerifyAuthTokenAsync(request.GetBearerToken()!, await keys.VerifyOptionsAsync("https://api.example.com"));
+    AAuthClaims claims = await AAuthVerifier.VerifyAuthTokenAsync(
+        request.GetBearerToken()!, await keys.VerifyOptionsAsync("https://api.example.com"));
     claims.VerifyProofOfPossession(await request.ToIncomingRequestAsync());
-    …
+    return Results.Ok();
 });
 ```
 
-### Health
+### Call any other endpoint
+
+The namespaces cover the common calls. For any other endpoint, use the request methods. They use the same credential, base URL and error mapping.
 
 ```csharp
-builder.Services.AddHealthChecks().AddLumoAuth();
-app.MapHealthChecks("/health");
+JsonElement? page = await lumo.RequestJsonAsync("GET", lumo.OrgPath("/admin/users?page=2"));
+Invite? invite = await lumo.RequestAsync<Invite>("POST", lumo.OrgPath("/admin/invites"), new { email = "new@acme.com" });
+using HttpResponseMessage raw = await lumo.RequestRawAsync("GET", lumo.OrgPath("/export"));
 ```
 
-The `lumoauth` entry reports whether the configured instance answers, and surfaces maintenance or authentication problems with their error code in the health report data.
+`OrgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. `ApiClientConfigAsync()` returns the base path, the credential header and the `HttpClient`, so that a client generated from the OpenAPI document can use the same settings.
 
----
+## Errors
 
-## Configuration reference
+Every exception extends `LumoAuthException` and has a `Code` that is the same in every LumoAuth SDK. Catch the base class to handle any failure, or catch a subclass to handle one case.
 
-| Environment variable | Configuration key | Meaning | Default |
-|---|---|---|---|
-| `LUMOAUTH_URL` | `LumoAuth:BaseUrl` | LumoAuth instance URL | `https://app.lumoauth.dev` |
-| `LUMOAUTH_ORG_ID` | `LumoAuth:OrgId` | Organization slug | required for org-scoped calls |
-| `LUMOAUTH_API_KEY` | `LumoAuth:ApiKey` | API key for `LumoAuthClient`, sent as `X-API-Key` | none |
-| `AGENT_CLIENT_ID` | `LumoAuth:Agent:ClientId` | Agent OAuth client ID | required for `LumoAgent` |
-| `AGENT_CLIENT_SECRET` | `LumoAuth:Agent:ClientSecret` | Agent OAuth client secret | required for `LumoAgent` |
+```
+LumoAuthException                          Code
+├── LumoAuthApiException                   API_ERROR             any non-2xx response: StatusCode, Body, BodyField(name)
+│   ├── LumoAuthAuthenticationException    AUTHENTICATION_ERROR  401: the credential is missing, invalid or expired
+│   ├── LumoAuthPermissionDeniedException  PERMISSION_DENIED     403: the caller may not do this; RequiredScopes lists missing scopes
+│   ├── LumoAuthNotFoundException          NOT_FOUND             404
+│   └── LumoAuthRateLimitException         RATE_LIMITED          429: RetryAfter is a TimeSpan?
+├── LumoAuthValidationException            VALIDATION_ERROR      bad input, or a response that the SDK cannot use (Issues)
+├── LumoAuthConfigException                CONFIG_ERROR          missing or invalid configuration
+├── LumoAuthNetworkException               NETWORK_ERROR         transport failure or SDK timeout (InnerException)
+├── LumoAuthApprovalDeniedException        APPROVAL_DENIED       a person said no (Approval)
+├── LumoAuthApprovalTimeoutException       APPROVAL_TIMEOUT      nobody answered in time (Approval)
+└── LumoAuthBudgetExceededException        BUDGET_EXCEEDED       the agent's daily budget is spent (Budget)
+```
 
-The same variables configure every LumoAuth SDK.
+For an API exception, `Code` is the error code from the response body when the server sends one. Otherwise it is the default code in the tree. For example, a 403 scope refusal has the code `forbidden`, but it is still a `LumoAuthPermissionDeniedException`. Match on the exception type rather than on `Code` when you handle HTTP errors.
 
-## Compatibility
+```csharp
+try
+{
+    IReadOnlyList<string> slugs = await asUser.Permissions.ListSlugsAsync(ct);
+}
+catch (LumoAuthPermissionDeniedException e) when (e.RequiredScopes.Count > 0)
+{
+    // The token lacks a scope, for example authz:read. Ask the user to sign in again with it.
+    logger.LogWarning("Missing scopes: {Scopes}", string.Join(", ", e.RequiredScopes));
+}
+catch (LumoAuthRateLimitException e) when (e.RetryAfter is { } delay)
+{
+    scheduler.RetryIn(delay);
+}
+catch (LumoAuthApiException e)
+{
+    logger.LogWarning("LumoAuth returned {Status}: {Message} ({Code})", e.StatusCode, e.Message, e.Code);
+}
+```
 
-| | Supported |
+`RequiredScopes` is never null. It is empty for a 403 that names no scopes, and for a denial that the SDK decided locally (`StatusCode` is 0 then). If you cancel the `CancellationToken` that you passed, the SDK throws the usual `OperationCanceledException`. If the SDK's own timeout expires, it throws `LumoAuthNetworkException`.
+
+## API reference
+
+The tables list each method, what it does and the credential or scope that it needs. "User token" means a user access token. "Agent" means an agent credential.
+
+### `lumo.Permissions`
+
+| Method | What it does | Credential |
+|---|---|---|
+| `CheckAsync`, `CheckDetailedAsync` | Checks one permission. | Any. `ForUser` and `ForAgent` need `authz:check`. |
+| `CheckBulkAsync` | Checks several permissions and returns each answer. | Same as above |
+| `CheckAnyAsync`, `CheckAnyDetailedAsync` | Checks whether the subject holds any one of the permissions. | Same as above |
+| `CheckAllAsync`, `CheckAllDetailedAsync` | Checks whether the subject holds all of the permissions. | Same as above |
+| `ListAsync`, `ListSlugsAsync` | Lists the caller's permissions. | User token with `authz:read` |
+
+### `lumo.Zanzibar`
+
+| Method | What it does | Credential |
+|---|---|---|
+| `CheckAsync`, `CheckDetailedAsync` | Checks one relation between an object and a subject. | Any. Another subject needs `authz:check`. |
+| `IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync`, `IsMemberAsync`, `IsAdminAsync` | Shortcuts for `CheckAsync`. | Same as above |
+| `ExpandAsync` | Returns the tree of subjects that hold a relation. | Same as above |
+
+### `lumo.Abac`
+
+| Method | What it does | Credential |
+|---|---|---|
+| `CheckAsync`, `IsAllowedAsync` | Evaluates the ABAC policies for one action. | User token with `abac:read` |
+| `CheckBulkAsync` | Evaluates up to 100 checks under one shared environment. | User token with `abac:read` |
+| `MyAttributesAsync`, `ResourceAttributesAsync`, `AttributeDefinitionsAsync` | Reads attributes and their definitions. | User token with `abac:read` |
+| `SetUserAttributeAsync`, `SetResourceAttributeAsync` | Writes an attribute value. | User token with `abac:write` and the `abac.manage` permission |
+
+### `lumo.Auth`
+
+| Method | What it does |
 |---|---|
-| .NET | 8.0 and newer (built against .NET 8 LTS; consumable from .NET 8, 9 and 10 apps) |
-| ASP.NET Core | 8.0 and newer |
-| LumoAuth server API | 1.0.0 and newer |
-| Runtime dependencies | `LumoAuth`: `BouncyCastle.Cryptography` (Ed25519 only; RSA and EC use the BCL). `LumoAuth.AspNetCore`: the ASP.NET Core shared framework and `Microsoft.AspNetCore.Authentication.OpenIdConnect`. |
-| Serialization | `System.Text.Json`; no Newtonsoft dependency |
+| `AuthorizationUrl` | Builds an authorization URL. |
+| `ExchangeCodeAsync` | Exchanges an authorization code for tokens. |
+| `RefreshTokenAsync` | Gets new tokens with a refresh token. |
+| `ClientCredentialsAsync` | Runs the client credentials grant. |
+| `TokenExchangeAsync` | Runs an RFC 8693 token exchange. |
+| `RevokeAsync` | Revokes a token. |
+| `UserInfoAsync` | Reads the OpenID Connect UserInfo for a token. |
 
-## Design notes
+### `lumo.Agents`, `lumo.Approvals`, `lumo.Jit`, `lumo.Delegation`, `lumo.Mcp`
 
-A few choices worth knowing before you build on the SDK.
+| Method | What it does | Credential |
+|---|---|---|
+| `Agents.AskAsync`, `Agents.IsAllowedAsync` | Asks whether an action is allowed. | Agent or user token |
+| `Agents.MeAsync` | Returns the caller's identity, capabilities and workspace. | Agent or user token. Capabilities are empty for a user token without `authz:read`. |
+| `Agents.InfoAsync`, `CapabilitiesAsync`, `BudgetAsync` | Reads the agent's UserInfo, capabilities or budget. | Agent |
+| `Agents.RegisterAsync` | Registers a new agent. | User token with `admin:agents:write` |
+| `Approvals.CreateAsync`, `StatusAsync`, `WaitForAsync`, `RequireAsync` | Creates, reads and waits for approval requests. | Agent |
+| `Jit.CreateTaskAsync`, `RequestAsync`, `StatusAsync`, `TokenAsync`, `CompleteTaskAsync`, `EvaluateTaskAsync` | The JIT task and request lifecycle. `JitContext` wraps these calls. | Agent |
+| `Jit.PendingAsync` | Lists requests that are pending human review. | User token with `jit:approve` |
+| `Delegation.ConsentUrl`, `ExchangeCodeAsync`, `ExchangeAsync`, `ExchangeForResourceAsync`, `RefreshUserTokenAsync`, `RevokeAsync` | The steps of delegation. `DelegationChain` wraps these calls. | Agent |
+| `Mcp.TokenAsync`, `TokenDetailedAsync` | Gets a token for one MCP server. | Agent |
 
-- **Records everywhere.** Request parameters are records with `required`/`init` members (`new AbacCheck("document", "read", "doc-1") { Context = … }`). Responses are records; the open-ended ones implement `IRawPayload<T>` and keep every field the server sent in `Raw`, so a new server field is never lost. Null collections from the server read as empty, so model properties never need a null check.
-- **Async only.** Every network call returns a `Task` and accepts a `CancellationToken`; there are no sync wrappers to deadlock on. Authorization failures are not exceptional control flow in most apps, so boolean helpers (`CheckAsync`, `IsAllowedAsync`, `HasCapabilityAsync`) answer yes or no, and `Require…` helpers throw.
-- **No hidden globals.** Clients are explicit objects. Build them once, register them as singletons, share them across requests.
-- **Credentials never collide.** A bearer token and an API key are never sent on the same request. Token endpoints are called without either.
-- **Generated routes.** `Routes.cs` is generated from the shared contract and checked in CI, so the SDK cannot drift from the server's API without the build noticing.
-- **Your `HttpClient` is yours.** Supply one and the SDK never disposes it; supply none and the SDK creates a `SocketsHttpHandler` with pooled-connection rotation, the recommended pattern for long-lived clients.
+### Other entry points
+
+| Type | Namespace | What it does |
+|---|---|---|
+| `LumoAgent` | `LumoAuth` | An agent client with its own token. |
+| `JitContext` | `LumoAuth` | Runs one JIT task. |
+| `DelegationChain` | `LumoAuth` | Manages consent and delegated tokens for each session. |
+| `AuthorizationCodeFlow` | `LumoAuth.Web` | Signs users in with the authorization-code flow and PKCE. |
+| `AAuthClient`, `AAuthKeys`, `AAuthSigner` | `LumoAuth.AAuth` | Agent keys, request signing and AAuth token flows. |
+| `AAuthVerifier`, `JwksCache` | `LumoAuth.AAuth` | Verify AAuth tokens on a resource server. |
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `LumoAuthAuthenticationException` (401) on an `Abac`, `Agents`, `Approvals` or `Jit` call made with an API key | Organization API keys work only on the admin API, client registration and the authorization check family. | Call ABAC with a user access token. Call the agent routes with `LumoAgent`. |
+| `LumoAuthPermissionDeniedException` with `RequiredScopes` `["authz:read"]` from `Permissions.ListAsync` | The token lacks `authz:read`. An API key can never hold it. | Use a user access token, and request `authz:read` at sign-in. |
+| `LumoAuthPermissionDeniedException` with `RequiredScopes` `["abac:read"]` or `["jit:approve"]` | The user token lacks that scope. | Allow the scope on the OAuth client and request it at sign-in. |
+| A 403 with the code `INSUFFICIENT_PERMISSIONS` on a check that uses `CheckOptions.ForUser` or `ForAgent` | The credential cannot ask about other subjects. | Give the API key the `authz:check` scope, or check with the user's own token. |
+| A 404 with the code `SUBJECT_NOT_FOUND` on a check that uses `CheckOptions.ForUser` | The ID is not a LumoAuth user ID in this organization. An email address or your application's own user ID gives this error. | Pass the user's LumoAuth ID, the `sub` of the user's tokens. |
+| `LumoAuthValidationException` from `Abac.CheckBulkAsync` about one environment | The checks carry different `Context` values. The server applies one environment to every check in a bulk call. | Pass one environment as the second argument, or make separate `CheckAsync` calls. |
+| `Agents.MeAsync` returns an empty `Capabilities` list | The call used a user token without `authz:read`. | Request `authz:read`, or call it as the agent. |
+| `[RequireAbac]` always denies | The scheme saved no user token, or the token lacks `abac:read`. | Use a LumoAuth scheme that saves tokens, and request `abac:read`. |
+| `invalid_grant` from a token exchange | The declared token type does not match the token. Or the subject is no longer active, or it is a JIT task token. | Declare the right `SubjectTokenType`, and exchange an active user's or agent's token. |
+| `invalid_request` from an on-behalf-of exchange with a refresh token | A refresh token cannot be the subject when an agent acts for a user. | Exchange the user's access token or ID token. |
+| A 403 with `test_token_not_accepted` from `Approvals.CreateAsync` | The agent used a portal test token. | Use the agent's real credentials. |
+| `LumoAuthValidationException` "the server did not return an approval_token" from `Approvals.CreateAsync` or `RequireAsync` | The user has no enrolled device. The server emailed them and answered 202 `email_fallback_sent`. | Ask the user to enroll the LumoAuth mobile app, then retry. |
+| `LumoAuthRateLimitException` | Too many requests. | Wait for `RetryAfter`, then retry. |
+| `LumoAuthConfigException` at construction | No credential, no agent client ID or secret, or no `OrgId` for a call under `/orgs/{orgId}`. | Set the options or the environment variables in [Configuration](#configuration). |
+
+## Versioning and compatibility
+
+The SDK version is set once in `Directory.Build.props` (`LumoAuthVersion`) and both packages share it. The current version is 1.0.0. It needs LumoAuth server API 1.0.0 or newer. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+The SDK follows the shared [`sdk-contract`](../sdk-contract). It defines the routes, error codes, environment variables and signing test vectors that every LumoAuth SDK uses. `Routes.cs` is generated from the contract, and CI checks that it is current. The other SDKs are [JS/TS](../sdk-js), [Python](../sdk-python), [Go](../sdk-go), [PHP](../sdk-php) and [Java](../sdk-java).
+
+Design choices to know about:
+
+- **Records keep the full answer.** Open-ended response records implement `IRawPayload<T>` and keep every field that the server sent in `Raw`, so a new server field is never lost. A null list or dictionary from the server becomes empty.
+- **Async only.** There are no synchronous wrappers. Methods that answer a question (`CheckAsync`, `IsAllowedAsync`, `HasCapabilityAsync`) return `bool`. Methods named `Require…` throw.
+- **No global state.** Clients are explicit objects. Build them once and share them.
 
 ## Development
 
-.NET 8 SDK:
+You need the .NET 8 SDK.
 
 ```bash
-dotnet test                                                 # unit + conformance tests (the contract tests skip when ../sdk-contract is absent)
+dotnet test                                                 # unit and contract tests; contract tests skip when ../sdk-contract is missing
 python3 ../sdk-contract/scripts/gen-csharp-routes.py        # regenerate src/LumoAuth/Routes.cs
-python3 ../sdk-contract/scripts/parity-report.py            # the cross-SDK release gate
-dotnet pack LumoAuth.sln -c Release -o out/                 # LumoAuth.<version>.nupkg + LumoAuth.AspNetCore.<version>.nupkg (+ .snupkg)
+python3 ../sdk-contract/scripts/parity-report.py            # the cross-SDK release check
+dotnet pack LumoAuth.sln -c Release -o out/                 # build both .nupkg files and their .snupkg symbols
 ```
 
-No .NET on the machine? Every command runs unchanged in `mcr.microsoft.com/dotnet/sdk:8.0` with the repository mounted.
-
-Releases follow [`playbooks/sdk-publish-nuget.md`](../playbooks/sdk-publish-nuget.md). Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
-
-## Repository layout
+Without .NET on the machine, run the same commands in the `mcr.microsoft.com/dotnet/sdk:8.0` image with the repository mounted.
 
 ```
 sdk-csharp/
 ├── LumoAuth.sln
-├── Directory.Build.props             # version, target framework, package metadata shared by every project
+├── Directory.Build.props             # version, target framework and package metadata for every project
 ├── src/
-│   ├── LumoAuth/                     # the SDK: client, namespaces, agent, JIT, delegation, AAuth, web flow
-│   └── LumoAuth.AspNetCore/          # DI, authentication schemes, authorization attributes, health check
+│   ├── LumoAuth/                     # the SDK: client, namespaces, agent, JIT, delegation, AAuth, sign-in flow
+│   └── LumoAuth.AspNetCore/          # dependency injection, authentication schemes, authorization, health check
 └── tests/
-    ├── LumoAuth.Tests/               # xunit; FakeServer stands in for LumoAuth, contract tests read ../sdk-contract
-    └── LumoAuth.AspNetCore.Tests/    # TestServer integration tests
+    ├── LumoAuth.Tests/               # xunit; FakeServer stands in for LumoAuth
+    └── LumoAuth.AspNetCore.Tests/    # integration tests on TestServer
 ```
 
-## Resources
+Releases follow [`playbooks/sdk-publish-nuget.md`](../playbooks/sdk-publish-nuget.md).
+
+More reading:
 
 - [ASP.NET Core quickstart](https://docs.lumoauth.dev/quickstarts/aspnetcore) and the [SDK overview](https://docs.lumoauth.dev/developer/sdks)
-- [AI agent + MCP in five minutes](https://docs.lumoauth.dev/quickstarts/ai-agent-mcp-5min) and [Agent security](https://docs.lumoauth.dev/quickstarts/ai-agent-security)
-- [`sdk-contract`](../sdk-contract): the routes, errors, features and signing vectors every SDK is built from
-- Sibling SDKs: [JS/TS](../sdk-js), [Python](../sdk-python), [Go](../sdk-go), [PHP](../sdk-php), [Java](../sdk-java)
+- [AI agent and MCP in five minutes](https://docs.lumoauth.dev/quickstarts/ai-agent-mcp-5min) and [Agent security](https://docs.lumoauth.dev/quickstarts/ai-agent-security)
 
-## License
+## Licence
 
 [MIT](LICENSE).
