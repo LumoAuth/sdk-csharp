@@ -257,10 +257,20 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
 
     /// <summary>
     /// Exchanges the agent's token for one bound to a secured MCP server. <paramref name="serverId"/> is
-    /// the MCP server's https URL (its RFC 8707 resource identifier), for example <c>https://mcp.example.com/mcp</c>.
+    /// the MCP server's registered Resource URI (its RFC 8707 resource identifier), for example
+    /// <c>https://mcp.example.com/mcp</c>. The token names exactly this one server. It works only at
+    /// that MCP server, and LumoAuth's own API rejects it. A server that requires DPoP needs a
+    /// DPoP-bound exchange.
     /// </summary>
     public Task<string> McpTokenAsync(string serverId, CancellationToken cancellationToken = default)
         => Client.Mcp.TokenAsync(serverId, null, cancellationToken);
+
+    /// <summary>
+    /// Asks whether this agent may run one tool on a registered MCP server. A deny returns a result
+    /// with <c>Allowed</c> set to false and does not throw. See <see cref="AgentsResource.AuthorizeMcpToolAsync"/>.
+    /// </summary>
+    public Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, CancellationToken cancellationToken = default)
+        => Client.Agents.AuthorizeMcpToolAsync(serverId, tool, cancellationToken);
 
     // ── Generic requests ──────────────────────────────────────────────
 

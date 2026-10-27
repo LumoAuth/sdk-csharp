@@ -402,6 +402,170 @@ public class ResourcesTests
         Assert.Empty(_server.Requests);
     }
 
+    private const string ToolPath = "/orgs/acme/api/v1/mcp/servers/mcp_0123456789abcdef01234567/tools/authorize";
+
+    [Fact]
+    public async Task McpAuthorizeToolAllowsAndSendsTheContractBody()
+    {
+        _server.On(ToolPath, Reply.Json(new
+        {
+            allowed = true,
+            subject = new { type = "user", id = "5f0c-user" },
+            resource = new { type = "mcp_tool", id = "mcp_0123456789abcdef01234567/search_web" },
+        }));
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "mcp-server-cc-token");
+        var decision = await lumo.Mcp.AuthorizeToolAsync("mcp_0123456789abcdef01234567", McpSubjectType.User, "5f0c-user", "search_web");
+        Assert.True(decision.Allowed);
+        Assert.Equal("user", decision.Subject!.Type);
+        Assert.Equal("5f0c-user", decision.Subject.Id);
+        Assert.Equal("mcp_tool", decision.Resource!.Type);
+        Assert.Equal("mcp_0123456789abcdef01234567/search_web", decision.Resource.Id);
+        Assert.True(decision.Raw.GetProperty("allowed").GetBoolean());
+        var request = _server.Only;
+        Assert.Equal("POST", request.Method);
+        Assert.Equal(ToolPath, request.Path);
+        Assert.Equal("Bearer mcp-server-cc-token", request.Header("Authorization"));
+        Assert.Null(request.Header("X-API-Key"));
+        Assert.StartsWith("application/json", request.Header("Content-Type"));
+        var body = request.Json();
+        Assert.Equal("user", body.GetProperty("subject").GetProperty("type").GetString());
+        Assert.Equal("5f0c-user", body.GetProperty("subject").GetProperty("id").GetString());
+        Assert.Equal("search_web", body.GetProperty("tool").GetString());
+        Assert.Equal(2, body.EnumerateObject().Count());
+        Assert.Equal(2, body.GetProperty("subject").EnumerateObject().Count());
+    }
+
+    [Fact]
+    public async Task McpAuthorizeToolUrlEncodesTheServerId()
+    {
+        _server.On("/orgs/acme/api/v1/mcp/servers/mcp%20a%3Fb/tools/authorize", Reply.Json(new { allowed = true }));
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "cc");
+        Assert.True((await lumo.Mcp.AuthorizeToolAsync("mcp a?b", McpSubjectType.Agent, "agent_agt_1", "t")).Allowed);
+        Assert.Equal("/orgs/acme/api/v1/mcp/servers/mcp%20a%3Fb/tools/authorize", _server.Only.Path);
+        Assert.Equal("agent", _server.Only.Json().GetProperty("subject").GetProperty("type").GetString());
+        Assert.Equal("agent_agt_1", _server.Only.Json().GetProperty("subject").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task McpAuthorizeToolDenyIsADecisionNotAnException()
+    {
+        _server.On(ToolPath, Reply.Json(403, new
+        {
+            allowed = false,
+            subject = new { type = "agent", id = "agt_1" },
+            resource = new { type = "mcp_tool", id = "mcp_0123456789abcdef01234567/delete_all" },
+        }));
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "cc");
+        var decision = await lumo.Mcp.AuthorizeToolAsync("mcp_0123456789abcdef01234567", McpSubjectType.Agent, "agt_1", "delete_all");
+        Assert.False(decision.Allowed);
+        Assert.Equal("agt_1", decision.Subject!.Id);
+        Assert.Equal("mcp_0123456789abcdef01234567/delete_all", decision.Resource!.Id);
+    }
+
+    [Theory]
+    [InlineData("insufficient_scope")]
+    [InlineData("forbidden")]
+    public async Task McpAuthorizeToolOtherForbiddenResponsesThrow(string code)
+    {
+        _server.On(ToolPath, Reply.Json(403, new { error = code, error_description = "no" }));
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "cc");
+        var e = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(
+            () => lumo.Mcp.AuthorizeToolAsync("mcp_0123456789abcdef01234567", McpSubjectType.User, "u", "t"));
+        Assert.Equal(403, e.StatusCode);
+        Assert.Equal(code, e.Code);
+    }
+
+    [Fact]
+    public async Task McpAuthorizeToolMapsErrorStatuses()
+    {
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "cc");
+        Task<McpToolDecision> Call() => lumo.Mcp.AuthorizeToolAsync("mcp_0123456789abcdef01234567", McpSubjectType.User, "u", "t");
+        _server.On(ToolPath, Reply.Json(403, new { allowed = true, error = "forbidden" }));
+        await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(Call);
+        _server.On(ToolPath, Reply.Json(404, new { error = "not_found" }));
+        await Assert.ThrowsAsync<LumoAuthNotFoundException>(Call);
+        _server.On(ToolPath, Reply.Json(401, new { error = "invalid_token" }));
+        Assert.Equal("invalid_token", (await Assert.ThrowsAsync<LumoAuthAuthenticationException>(Call)).Code);
+        _server.On(ToolPath, Reply.Json(400, new { error = "invalid_request" }));
+        Assert.Equal(400, (await Assert.ThrowsAsync<LumoAuthApiException>(Call)).StatusCode);
+        _server.On(ToolPath, Reply.Json(429, new { error = "too_many_requests" }).Header("Retry-After", "7"));
+        Assert.Equal(TimeSpan.FromSeconds(7), (await Assert.ThrowsAsync<LumoAuthRateLimitException>(Call)).RetryAfter);
+    }
+
+    [Theory]
+    [InlineData("mcp_1", "robot", "u", "t")]
+    [InlineData("mcp_1", "user", " ", "t")]
+    [InlineData(" ", "user", "u", "t")]
+    [InlineData("https://mcp.example.com/mcp", "user", "u", "t")]
+    [InlineData("mcp:1", "user", "u", "t")]
+    [InlineData("mcp#1", "user", "u", "t")]
+    [InlineData("mcp*", "user", "u", "t")]
+    [InlineData("mcp_1", "user", "u", "")]
+    [InlineData("mcp_1", "user", "u", "a/b")]
+    [InlineData("mcp_1", "user", "u", "a:b")]
+    [InlineData("mcp_1", "user", "u", "a#b")]
+    [InlineData("mcp_1", "user", "u", "*")]
+    public async Task McpAuthorizeToolValidatesBeforeSending(string serverId, string subjectType, string subjectId, string tool)
+    {
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "cc");
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Mcp.AuthorizeToolAsync(serverId, subjectType, subjectId, tool));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Mcp.AuthorizeToolAsync("mcp_1", "user", "u", new string('x', 81)));
+        Assert.Empty(_server.Requests);
+    }
+
+    [Fact]
+    public async Task McpAuthorizeToolAcceptsAnEightyCharacterTool()
+    {
+        _server.On("/orgs/acme/api/v1/mcp/servers/mcp_1/tools/authorize", Reply.Json(new { allowed = true }));
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "cc");
+        Assert.True((await lumo.Mcp.AuthorizeToolAsync("mcp_1", "user", "u", new string('x', 80))).Allowed);
+    }
+
+    private const string AgentToolPath = "/orgs/acme/api/v1/agents/me/mcp/authorize";
+
+    [Fact]
+    public async Task AgentAuthorizeMcpToolAllowsAndSendsTheContractBody()
+    {
+        _server.On(AgentToolPath, Reply.Json(new { allowed = true, agent_id = "agt_1", resource = new { type = "mcp_tool", id = "mcp_1/search" } }));
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "agk_live_key");
+        var decision = await lumo.Agents.AuthorizeMcpToolAsync("mcp_1", "search");
+        Assert.True(decision.Allowed);
+        Assert.Equal("agt_1", decision.AgentId);
+        Assert.Equal("mcp_tool", decision.Resource!.Type);
+        Assert.Equal("mcp_1/search", decision.Resource.Id);
+        var request = _server.Only;
+        Assert.Equal("POST", request.Method);
+        Assert.Equal(AgentToolPath, request.Path);
+        Assert.Equal("Bearer agk_live_key", request.Header("Authorization"));
+        var body = request.Json();
+        Assert.Equal("mcp_1", body.GetProperty("server_id").GetString());
+        Assert.Equal("search", body.GetProperty("tool").GetString());
+        Assert.Equal(2, body.EnumerateObject().Count());
+    }
+
+    [Fact]
+    public async Task AgentAuthorizeMcpToolDenyAndErrors()
+    {
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "agent-token");
+        _server.On(AgentToolPath, Reply.Json(403, new { allowed = false, agent_id = "agt_1", resource = new { type = "mcp_tool", id = "mcp_1/delete" } }));
+        var denied = await lumo.Agents.AuthorizeMcpToolAsync("mcp_1", "delete");
+        Assert.False(denied.Allowed);
+        Assert.Equal("agt_1", denied.AgentId);
+        _server.On(AgentToolPath, Reply.Json(403, new { error = "agent_required", message = "agent credential required" }));
+        Assert.Equal("agent_required", (await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => lumo.Agents.AuthorizeMcpToolAsync("mcp_1", "delete"))).Code);
+        _server.On(AgentToolPath, Reply.Json(404, new { error = "unknown_server" }));
+        Assert.Equal("unknown_server", (await Assert.ThrowsAsync<LumoAuthNotFoundException>(() => lumo.Agents.AuthorizeMcpToolAsync("mcp_9", "delete"))).Code);
+        _server.On(AgentToolPath, Reply.Json(400, new { error = "invalid_request" }));
+        await Assert.ThrowsAsync<LumoAuthApiException>(() => lumo.Agents.AuthorizeMcpToolAsync("mcp_1", "delete"));
+        _server.Reset();
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Agents.AuthorizeMcpToolAsync("", "t"));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Agents.AuthorizeMcpToolAsync("https://mcp.example.com/mcp", "t"));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Agents.AuthorizeMcpToolAsync("mcp_1", " "));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Agents.AuthorizeMcpToolAsync("mcp_1", "a*"));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Agents.AuthorizeMcpToolAsync("mcp_1", new string('x', 81)));
+        Assert.Empty(_server.Requests);
+    }
+
     [Fact]
     public void ModelsDecodeLeniently()
     {

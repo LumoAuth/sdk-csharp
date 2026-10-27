@@ -1,3 +1,4 @@
+using System.Text.Json;
 using LumoAuth.Errors;
 using LumoAuth.Internal;
 using LumoAuth.Models;
@@ -5,12 +6,22 @@ using LumoAuth.Models;
 namespace LumoAuth.Resources;
 
 /// <summary>
-/// Exchanges the caller's token for one bound to a secured MCP server (RFC 8693 token exchange).
-/// <para>The server ID is the MCP server's https URL, its RFC 8707 resource identifier. The SDK
-/// sends it as <c>resource</c> (and as <c>audience</c>), and LumoAuth sets the token's <c>aud</c> from
-/// <c>resource</c> only. Plain <c>http</c> works only for localhost and private hosts.</para>
+/// MCP support: tokens for one MCP server, and per-tool checks.
+/// <para><see cref="TokenAsync"/> exchanges the caller's token for one bound to a secured MCP server
+/// (RFC 8693 token exchange). The token names exactly one MCP server. The server ID is the
+/// server's registered Resource URI (its RFC 8707 resource identifier), and the SDK sends it as
+/// <c>resource</c> (and as <c>audience</c>, which LumoAuth ignores). LumoAuth sets the token's <c>aud</c> from <c>resource</c> only. The token works only at
+/// that MCP server, and LumoAuth's own API rejects it. A server that requires DPoP needs a
+/// DPoP-bound exchange, which this helper does not do. Plain <c>http</c> works only for localhost and
+/// private hosts.</para>
 /// <code>
 /// string token = await lumo.Mcp.TokenAsync("https://mcp.example.com/mcp");
+/// </code>
+/// <para><see cref="AuthorizeToolAsync"/> is for the MCP server itself. The server asks with its own
+/// client-credentials token (scope <c>mcp:authorize</c>) and never forwards the caller's token.</para>
+/// <code>
+/// McpToolDecision decision = await lumo.Mcp.AuthorizeToolAsync("mcp_0123456789abcdef01234567", McpSubjectType.User, sub, "search_web");
+/// if (!decision.Allowed) { /* refuse the tool call */ }
 /// </code>
 /// </summary>
 public sealed class McpResource
@@ -24,7 +35,13 @@ public sealed class McpResource
         _auth = auth;
     }
 
-    /// <summary>An access token scoped to one MCP server, exchanging the client's own bearer token (or the given subject token).</summary>
+    /// <summary>
+    /// An access token for one MCP server, exchanging the client's own bearer token (or the given
+    /// subject token). The token works only at that MCP server; LumoAuth's own API rejects it.
+    /// </summary>
+    /// <param name="serverId">The MCP server's registered Resource URI, for example <c>https://mcp.example.com/mcp</c>.</param>
+    /// <param name="subjectToken">The token to exchange; defaults to the client's bearer token.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
     public async Task<string> TokenAsync(string serverId, string? subjectToken = null, CancellationToken cancellationToken = default)
     {
         return (await TokenDetailedAsync(serverId, subjectToken, cancellationToken).ConfigureAwait(false)).AccessToken;
@@ -43,6 +60,95 @@ public sealed class McpResource
         var response = await _auth.TokenExchangeAsync(new TokenExchangeRequest(token) { Resource = serverId, Audience = serverId }, cancellationToken).ConfigureAwait(false);
         return new McpToken(response.AccessToken, response.TokenType, response.ExpiresIn, response.Scope);
     }
+
+    /// <summary>
+    /// Asks whether a caller may run one tool on a registered MCP server. The MCP server calls this
+    /// after it has verified the caller's token.
+    /// <para>The client must authenticate with the MCP server's own client-credentials token, with
+    /// scope <c>mcp:authorize</c>, and its client must be a tool authorizer of the server. Never pass
+    /// the caller's token: the MCP specification forbids token passthrough.</para>
+    /// <para>A deny comes back as a result with <see cref="McpToolDecision.Allowed"/> set to false. It
+    /// does not throw. Other 403 responses, such as <c>insufficient_scope</c> or <c>forbidden</c>,
+    /// throw <see cref="LumoAuthPermissionDeniedException"/>.</para>
+    /// </summary>
+    /// <param name="serverId">The registered MCP server ID, for example <c>mcp_0123456789abcdef01234567</c>. Not the resource URI.</param>
+    /// <param name="subjectType"><see cref="McpSubjectType.User"/> or <see cref="McpSubjectType.Agent"/>.</param>
+    /// <param name="subjectId">The <c>sub</c> of the verified MCP token. For an agent, the agent ID works too.</param>
+    /// <param name="tool">The tool name.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">an argument is empty or malformed; no request is sent</exception>
+    public async Task<McpToolDecision> AuthorizeToolAsync(string serverId, string subjectType, string subjectId, string tool, CancellationToken cancellationToken = default)
+    {
+        if (subjectType is not (McpSubjectType.User or McpSubjectType.Agent))
+        {
+            throw new LumoAuthValidationException($"subject type must be \"user\" or \"agent\", got \"{subjectType}\"");
+        }
+        if (string.IsNullOrWhiteSpace(subjectId))
+        {
+            throw new LumoAuthValidationException("a subject ID is required");
+        }
+        ValidateToolTarget(serverId, tool);
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["subject"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["type"] = subjectType, ["id"] = subjectId },
+            ["tool"] = tool,
+        };
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["serverId"] = serverId };
+        var element = await DecisionAsync(_http, Routes.McpAuthorizeTool, parameters, body, cancellationToken).ConfigureAwait(false);
+        return Json.Convert<McpToolDecision>(element, Routes.McpAuthorizeTool)
+               ?? throw new LumoAuthValidationException("the MCP tool authorize endpoint returned no body");
+    }
+
+    /// <summary>
+    /// Checks the server ID and tool name of a per-tool check: both non-empty, neither containing
+    /// <c>/</c>, <c>:</c>, <c>#</c> or <c>*</c>, and the tool at most 80 characters.
+    /// </summary>
+    internal static void ValidateToolTarget(string? serverId, string? tool)
+    {
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            throw new LumoAuthValidationException("an MCP server ID is required (the registered ID, for example \"mcp_0123456789abcdef01234567\")");
+        }
+        if (serverId.IndexOfAny(ReservedToolChars) >= 0)
+        {
+            throw new LumoAuthValidationException($"invalid MCP server ID \"{serverId}\": pass the registered server ID, not its URL; it must not contain '/', ':', '#' or '*'");
+        }
+        if (string.IsNullOrWhiteSpace(tool))
+        {
+            throw new LumoAuthValidationException("a tool name is required");
+        }
+        if (tool.IndexOfAny(ReservedToolChars) >= 0)
+        {
+            throw new LumoAuthValidationException($"invalid tool name \"{tool}\": it must not contain '/', ':', '#' or '*'");
+        }
+        if (tool.Length > MaxToolLength)
+        {
+            throw new LumoAuthValidationException($"the tool name is {tool.Length} characters long; the limit is {MaxToolLength}");
+        }
+    }
+
+    /// <summary>
+    /// Calls a per-tool route and returns the decision body. A 403 whose JSON body has
+    /// <c>"allowed": false</c> is a deny decision and is returned. Every other error status throws as usual.
+    /// </summary>
+    internal static async Task<JsonElement?> DecisionAsync(HttpTransport http, string route, IReadOnlyDictionary<string, string>? parameters, object body, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await http.CallElementAsync(route, parameters, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false);
+        }
+        catch (LumoAuthPermissionDeniedException e) when (e.StatusCode == 403
+                                                          && e.Body is { ValueKind: JsonValueKind.Object } denied
+                                                          && denied.TryGetProperty("allowed", out var allowed)
+                                                          && allowed.ValueKind == JsonValueKind.False)
+        {
+            return denied;
+        }
+    }
+
+    private const int MaxToolLength = 80;
+
+    private static readonly char[] ReservedToolChars = { '/', ':', '#', '*' };
 
     private static void ValidateServerId(string? serverId)
     {

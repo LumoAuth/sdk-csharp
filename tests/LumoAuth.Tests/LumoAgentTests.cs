@@ -83,6 +83,19 @@ public class LumoAgentTests
     }
 
     [Fact]
+    public async Task AuthorizeMcpToolUsesTheAgentToken()
+    {
+        _server.On("/orgs/acme/api/v1/agents/me/mcp/authorize", Reply.Json(403, new { allowed = false, agent_id = "agt_1", resource = new { type = "mcp_tool", id = "mcp_1/delete" } }));
+        var agent = _server.NewAgent();
+        var decision = await agent.AuthorizeMcpToolAsync("mcp_1", "delete");
+        Assert.False(decision.Allowed);
+        Assert.Equal("mcp_1/delete", decision.Resource!.Id);
+        Assert.Equal("Bearer agent-token", _server.Last.Header("Authorization"));
+        Assert.Equal("mcp_1", _server.Last.Json().GetProperty("server_id").GetString());
+        Assert.False((await agent.Agents.AuthorizeMcpToolAsync("mcp_1", "delete")).Allowed);
+    }
+
+    [Fact]
     public void CredentialsAreRequiredAndFallBackToTheEnvironment()
     {
         Assert.Throws<LumoAuthConfigException>(() => new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme" }));

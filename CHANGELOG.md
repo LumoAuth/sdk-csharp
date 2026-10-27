@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **New:** per-tool MCP checks. `Mcp.AuthorizeToolAsync(serverId, subjectType, subjectId, tool)` lets
+  an MCP server ask whether a user or agent may run one tool. The MCP server calls it with its own
+  client-credentials token (scope `mcp:authorize`) and never forwards the caller's token.
+  `Agents.AuthorizeMcpToolAsync(serverId, tool)` (also on `LumoAgent`) lets an agent ask about
+  itself. Both take the registered MCP server ID, not its Resource URI. A deny returns a decision
+  with `Allowed` set to false and does not throw. New models: `McpToolDecision`,
+  `AgentMcpToolDecision`, `McpSubject`, `McpToolResource` and the `McpSubjectType` constants.
+- MCP token docs now say that the token works only at the one MCP server that it names. LumoAuth's
+  own API rejects it, and a server that requires DPoP needs a DPoP-bound exchange.
 - **Fix:** an approval prompt that reaches no device is no longer an error with no detail. When the
   user has no enrolled push device, the server answers 202 `email_fallback_sent` without an approval
   token. `Approvals.CreateAsync` now returns that result (`IsEmailFallbackSent`, a null `Token`, the

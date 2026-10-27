@@ -18,7 +18,7 @@
 
 - **Authorization checks.** Role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC) decisions.
 - **Sign-in.** OAuth 2.1 and OpenID Connect for web apps, APIs and desktop apps.
-- **AI agents.** Agent identities with capabilities and budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens and AAuth request signing.
+- **AI agents.** Agent identities with capabilities and budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens, MCP tool checks and AAuth request signing.
 
 Every call is `async` and accepts a `CancellationToken`. Requests and responses are records, JSON goes through `System.Text.Json`, and every failure is an exception that you can catch by type. The `LumoAuth.AspNetCore` package adds dependency injection, authentication schemes, authorization attributes and a health check.
 
@@ -40,6 +40,7 @@ Every call is `async` and accepts a `CancellationToken`. Requests and responses 
   - [Request Just-in-Time permissions](#request-just-in-time-permissions)
   - [Act on behalf of a user](#act-on-behalf-of-a-user)
   - [Get tokens for MCP servers](#get-tokens-for-mcp-servers)
+  - [Authorize MCP tool calls](#authorize-mcp-tool-calls)
   - [Give an agent a signing key (AAuth)](#give-an-agent-a-signing-key-aauth)
   - [Verify AAuth tokens on a resource server](#verify-aauth-tokens-on-a-resource-server)
   - [Call any other endpoint](#call-any-other-endpoint)
@@ -709,7 +710,7 @@ The server checks the token against its declared type and answers `invalid_grant
 
 ### Get tokens for MCP servers
 
-An MCP token is bound to one secured MCP server. Identify the server by its https URL, which is its RFC 8707 resource identifier:
+An MCP token names exactly one MCP server. Identify the server by its registered Resource URI. This is an https URL, and it is the server's RFC 8707 resource identifier:
 
 ```csharp
 string token = await agent.McpTokenAsync("https://mcp.example.com/mcp");
@@ -717,7 +718,53 @@ McpToken detail = await agent.Mcp.TokenDetailedAsync("https://mcp.example.com/mc
 // detail.AccessToken, detail.TokenType, detail.ExpiresIn and detail.Scope
 ```
 
-The SDK sends the URL as the token exchange `resource` parameter, and LumoAuth sets the token's `aud` to it. The MCP server checks that `aud` equals its own URL. The URL must be absolute and must not have a fragment. Plain `http` works only for localhost and private hosts. Any other server ID, such as `urn:mcp:financial-data`, throws `LumoAuthValidationException` before a request is sent.
+The SDK sends the URL as the `resource` parameter of the token exchange, and LumoAuth sets the token's `aud` to it. The MCP server checks that `aud` equals its own URL. The URL must be absolute and must not have a fragment. Plain `http` works only for localhost and private hosts. Any other server ID, such as `urn:mcp:financial-data`, throws `LumoAuthValidationException` before a request is sent.
+
+The token works only at that one MCP server. LumoAuth's own API rejects it, so keep using the agent's own token for LumoAuth calls. If the MCP server requires DPoP, you need a DPoP-bound exchange. This helper does not make one.
+
+### Authorize MCP tool calls
+
+An MCP server can ask LumoAuth whether a caller may run one tool. The MCP server must never forward the caller's token to LumoAuth. The MCP specification (revision 2026-07-28) forbids token passthrough. Instead, the MCP server asks with its own client-credentials token:
+
+- The token needs the `mcp:authorize` scope.
+- The server's OAuth client must be listed as a tool authorizer of the MCP server (`tool_authorizer_client_ids`).
+
+`LumoAgent` gets and refreshes a client-credentials token for you, so the MCP server can use one with its own client ID and secret:
+
+```csharp
+using var mcpServer = new LumoAgent(new LumoAgentOptions
+{
+    ClientId = mcpClientId,
+    ClientSecret = mcpClientSecret,
+    Scopes = ["mcp:authorize"],
+});
+
+// "sub" is the subject of the caller's MCP token, after the MCP server has verified that token.
+string subjectType = sub.StartsWith("agent_", StringComparison.Ordinal) ? McpSubjectType.Agent : McpSubjectType.User;
+McpToolDecision decision = await mcpServer.Mcp.AuthorizeToolAsync(
+    "mcp_0123456789abcdef01234567", subjectType, sub, "search_web");
+if (!decision.Allowed)
+{
+    // Refuse the tool call.
+}
+```
+
+The first argument is the registered MCP server ID, not its Resource URI. For a user, pass the user ID, which is the `sub` of the MCP token. For an agent, pass the agent ID (`agt_…`) or the token's `sub` as it is (`agent_agt_…`).
+
+An agent can also ask about itself with its own credential:
+
+```csharp
+AgentMcpToolDecision self = await agent.AuthorizeMcpToolAsync("mcp_0123456789abcdef01234567", "search_web");
+// The same call is available as agent.Agents.AuthorizeMcpToolAsync(...).
+```
+
+On both calls, a deny comes back as a result with `Allowed` set to false. It does not throw. Other errors throw as usual:
+
+- A 403 without an `allowed` field throws `LumoAuthPermissionDeniedException`. Examples are `insufficient_scope`, `forbidden` and `agent_required`.
+- An unknown MCP server throws `LumoAuthNotFoundException`.
+- A 429 throws `LumoAuthRateLimitException` with `RetryAfter`.
+
+The SDK checks the arguments before it sends a request. The subject type must be `user` or `agent`. The server ID and the tool must not be empty, and must not contain `/`, `:`, `#` or `*`. A tool name has at most 80 characters. A bad argument throws `LumoAuthValidationException`.
 
 ### Give an agent a signing key (AAuth)
 
@@ -899,11 +946,13 @@ The tables list each method, what it does and the credential or scope that it ne
 | `Agents.MeAsync` | Returns the caller's identity, capabilities and workspace. | Agent or user token. Capabilities are empty for a user token without `authz:read`. |
 | `Agents.InfoAsync`, `CapabilitiesAsync`, `BudgetAsync` | Reads the agent's UserInfo, capabilities or budget. | Agent |
 | `Agents.RegisterAsync` | Registers a new agent. | User token with `admin:agents:write` |
+| `Agents.AuthorizeMcpToolAsync` | Asks whether the calling agent may run one tool on a registered MCP server. A deny returns `Allowed` false and does not throw. | Agent |
 | `Approvals.CreateAsync`, `StatusAsync`, `WaitForAsync`, `RequireAsync` | Creates, reads and waits for approval requests. | Agent |
 | `Jit.CreateTaskAsync`, `RequestAsync`, `StatusAsync`, `TokenAsync`, `CompleteTaskAsync`, `EvaluateTaskAsync` | The JIT task and request lifecycle. `JitContext` wraps these calls. | Agent |
 | `Jit.PendingAsync` | Lists requests that are pending human review. | User token with `jit:approve` |
 | `Delegation.ConsentUrl`, `ExchangeCodeAsync`, `ExchangeAsync`, `ExchangeForResourceAsync`, `RefreshUserTokenAsync`, `RevokeAsync` | The steps of delegation. `DelegationChain` wraps these calls. | Agent |
-| `Mcp.TokenAsync`, `TokenDetailedAsync` | Gets a token for one MCP server, which is named by its https URL. | Agent |
+| `Mcp.TokenAsync`, `TokenDetailedAsync` | Gets a token for one MCP server, which is named by its https URL. The token works only at that server. | Agent |
+| `Mcp.AuthorizeToolAsync` | Asks whether a user or agent may run one tool on a registered MCP server. A deny returns `Allowed` false and does not throw. | The MCP server's own client-credentials token with `mcp:authorize` |
 
 ### Other entry points
 
@@ -934,6 +983,8 @@ The tables list each method, what it does and the credential or scope that it ne
 | A 403 with `test_token_not_accepted` from `Approvals.CreateAsync` | The agent used a portal test token. | Use the agent's real credentials. |
 | `LumoAuthApprovalNotDeliveredException` from `Approvals.RequireAsync`, or `IsEmailFallbackSent` from `CreateAsync` | The user has no enrolled push device. With the `Reason` `email_fallback_sent`, an email notice went out. With `no_enrolled_device`, the email failed too. | Ask the user to enroll the LumoAuth mobile app, then retry. |
 | `LumoAuthValidationException` "invalid MCP server ID" from `Mcp.TokenAsync` | The server ID is not an absolute http(s) URL. | Pass the MCP server's https URL, for example `https://mcp.example.com/mcp`. |
+| `LumoAuthValidationException` "invalid MCP server ID" from `Mcp.AuthorizeToolAsync` | You passed the server's URL. The per-tool check needs the registered server ID. | Pass the ID, for example `mcp_0123456789abcdef01234567`. |
+| A 403 with `insufficient_scope` or `forbidden` from `Mcp.AuthorizeToolAsync` | The token lacks `mcp:authorize`, or its client is not a tool authorizer of this MCP server. | Request `mcp:authorize`, and add the client to the server's tool authorizers. |
 | `LumoAuthRateLimitException` | Too many requests. | Wait for `RetryAfter`, then retry. |
 | `LumoAuthConfigException` at construction | No credential, no agent client ID or secret, or no `OrgId` for a call under `/orgs/{orgId}`. | Set the options or the environment variables in [Configuration](#configuration). |
 

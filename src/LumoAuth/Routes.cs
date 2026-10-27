@@ -69,6 +69,9 @@ public static class Routes
     /// <summary>POST /orgs/{orgId}/api/v1/agents/ask</summary>
     public const string AgentsAsk = "agents.ask";
 
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/me/mcp/authorize</summary>
+    public const string AgentsAuthorizeMcpTool = "agents.authorizeMcpTool";
+
     /// <summary>GET /orgs/{orgId}/api/v1/agents/me</summary>
     public const string AgentsMe = "agents.me";
 
@@ -123,6 +126,10 @@ public static class Routes
     /// <summary>POST /orgs/{orgId}/api/v1/jit/request/{requestId}/token</summary>
     public const string JitToken = "jit.token";
 
+    // ── mcp: MCP: token exchange for one MCP server (built on oauth.token) and the per-tool check that an MCP server asks with its own client-credentials token
+    /// <summary>POST /orgs/{orgId}/api/v1/mcp/servers/{serverId}/tools/authorize</summary>
+    public const string McpAuthorizeTool = "mcp.authorizeTool";
+
     // ── permissions: RBAC permission checks (bearer-scoped, org inferred from the credential)
     /// <summary>POST /api/v1/authz/check</summary>
     public const string PermissionsCheck = "permissions.check";
@@ -170,6 +177,7 @@ public static class Routes
         ["abac.setResourceAttribute"] = new Route("PUT", "/orgs/{orgId}/api/v1/abac/resources/{resourceType}/{resourceId}/attributes/{attributeSlug}"),
         ["abac.setUserAttribute"] = new Route("PUT", "/orgs/{orgId}/api/v1/abac/users/{userId}/attributes/{attributeSlug}"),
         ["agents.ask"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/ask"),
+        ["agents.authorizeMcpTool"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/mcp/authorize"),
         ["agents.me"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me"),
         ["agents.register"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/register"),
         ["approvals.create"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals"),
@@ -187,6 +195,7 @@ public static class Routes
         ["jit.request"] = new Route("POST", "/orgs/{orgId}/api/v1/jit/request"),
         ["jit.requestStatus"] = new Route("GET", "/orgs/{orgId}/api/v1/jit/request/{requestId}/status"),
         ["jit.token"] = new Route("POST", "/orgs/{orgId}/api/v1/jit/request/{requestId}/token"),
+        ["mcp.authorizeTool"] = new Route("POST", "/orgs/{orgId}/api/v1/mcp/servers/{serverId}/tools/authorize"),
         ["permissions.check"] = new Route("POST", "/api/v1/authz/check"),
         ["permissions.checkAll"] = new Route("POST", "/api/v1/authz/check-all"),
         ["permissions.checkAny"] = new Route("POST", "/api/v1/authz/check-any"),

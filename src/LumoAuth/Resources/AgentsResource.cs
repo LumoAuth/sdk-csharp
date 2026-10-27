@@ -60,6 +60,27 @@ public sealed class AgentsResource
                ?? throw new LumoAuthValidationException("the agents/me endpoint returned no body");
     }
 
+    /// <summary>
+    /// Asks whether the calling agent may run one tool on a registered MCP server. The agent
+    /// authenticates with its own credential, as for <see cref="MeAsync"/>.
+    /// <para>A deny comes back as a result with <see cref="AgentMcpToolDecision.Allowed"/> set to false.
+    /// It does not throw. A 403 without an <c>allowed</c> field (for example <c>agent_required</c>) throws
+    /// <see cref="LumoAuthPermissionDeniedException"/>, and an unknown server throws
+    /// <see cref="LumoAuthNotFoundException"/>.</para>
+    /// </summary>
+    /// <param name="serverId">The registered MCP server ID, for example <c>mcp_0123456789abcdef01234567</c>. Not the resource URI.</param>
+    /// <param name="tool">The tool name.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">an argument is empty or malformed; no request is sent</exception>
+    public async Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, CancellationToken cancellationToken = default)
+    {
+        McpResource.ValidateToolTarget(serverId, tool);
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal) { ["server_id"] = serverId, ["tool"] = tool };
+        var element = await McpResource.DecisionAsync(_http, Routes.AgentsAuthorizeMcpTool, null, body, cancellationToken).ConfigureAwait(false);
+        return Json.Convert<AgentMcpToolDecision>(element, Routes.AgentsAuthorizeMcpTool)
+               ?? throw new LumoAuthValidationException("the agent MCP authorize endpoint returned no body");
+    }
+
     /// <summary>Creates or updates the agent's record in the organization directory.</summary>
     public async Task<AgentRegistration> RegisterAsync(RegisterAgentRequest request, CancellationToken cancellationToken = default)
     {

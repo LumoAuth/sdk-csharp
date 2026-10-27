@@ -4,7 +4,7 @@ The official [LumoAuth](https://lumoauth.dev) SDK for .NET 8 and newer. It lets 
 
 - **Authorization checks:** role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC).
 - **Sign-in:** OAuth 2.1 and OpenID Connect, including an authorization-code flow with PKCE.
-- **AI agents:** capabilities, budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens and AAuth request signing.
+- **AI agents:** capabilities, budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens, MCP tool checks and AAuth request signing.
 
 Every call is `async` and accepts a `CancellationToken`. Every failure is an exception that you can catch by type.
 
