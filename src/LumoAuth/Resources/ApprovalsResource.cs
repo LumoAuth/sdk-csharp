@@ -23,15 +23,39 @@ public sealed class ApprovalsResource
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
     /// <summary>
-    /// Opens an approval request and returns immediately with the pending approval, whose token
-    /// identifies it. A portal test token is refused with 403 <c>test_token_not_accepted</c>. When the
-    /// user has no enrolled device, the server emails a plain notification without a sign-in link
-    /// and answers 202 with the status <c>email_fallback_sent</c>.
+    /// Opens an approval request and returns immediately. Usually the result is pending and its
+    /// token identifies the approval; poll it with <see cref="StatusAsync"/> or <see cref="WaitForAsync"/>.
+    /// A portal test token is refused with 403 <c>test_token_not_accepted</c>.
+    /// <para>When the user has no enrolled push device, the server answers 202 and emails the user
+    /// a notice without an approval link. The result then has the status
+    /// <see cref="ApprovalResult.StatusEmailFallbackSent"/> and no token, so there is nothing to poll.
+    /// The server gives the same answer when the user does not exist. Tell the user to check their
+    /// email and enrol a device.</para>
+    /// <para>When the email notice cannot be sent either (HTTP 428 <c>no_enrolled_device</c>), the call
+    /// throws <see cref="LumoAuthApprovalNotDeliveredException"/> with the reason
+    /// <see cref="LumoAuthApprovalNotDeliveredException.ReasonNoEnrolledDevice"/>.</para>
     /// </summary>
     public async Task<ApprovalResult> CreateAsync(ApprovalRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var result = await _http.CallAsync<ApprovalResult>(Routes.ApprovalsCreate, null, ApiRequest.Json(request.ToBody()), cancellationToken).ConfigureAwait(false);
+        ApprovalResult? result;
+        try
+        {
+            result = await _http.CallAsync<ApprovalResult>(Routes.ApprovalsCreate, null, ApiRequest.Json(request.ToBody()), cancellationToken).ConfigureAwait(false);
+        }
+        catch (LumoAuthApiException e) when (e.StatusCode == 428)
+        {
+            throw new LumoAuthApprovalNotDeliveredException(
+                LumoAuthApprovalNotDeliveredException.ReasonNoEnrolledDevice,
+                e.BodyField("message") ?? "the user has no enrolled push device and the email notice could not be sent",
+                e.BodyField("task_id") ?? request.TaskId,
+                e.StatusCode,
+                e);
+        }
+        if (result is not null && result.IsEmailFallbackSent)
+        {
+            return result with { Token = null, TaskId = result.TaskId ?? request.TaskId };
+        }
         if (result is null || string.IsNullOrEmpty(result.Token))
         {
             throw new LumoAuthValidationException("the server did not return an approval_token");
@@ -85,12 +109,23 @@ public sealed class ApprovalsResource
     /// // approval.Token authorises the side-effecting call.
     /// </code>
     /// Catch <see cref="LumoAuthApprovalDeniedException"/> and <see cref="LumoAuthApprovalTimeoutException"/>
-    /// to tell the outcomes apart; both carry the final payload for audit. To handle a denial
+    /// to tell the outcomes apart; both carry the final payload for audit. When the prompt reaches no
+    /// device, the call throws <see cref="LumoAuthApprovalNotDeliveredException"/> at once and does not
+    /// poll: its reason is <c>email_fallback_sent</c> (HTTP 202, an email notice went out) or
+    /// <c>no_enrolled_device</c> (HTTP 428). To handle a denial
     /// without an exception, call <see cref="CreateAsync"/> and <see cref="WaitForAsync"/> yourself.
     /// </summary>
     public async Task<ApprovalResult> RequireAsync(ApprovalRequest request, WaitOptions? options = null, CancellationToken cancellationToken = default)
     {
         var created = await CreateAsync(request, cancellationToken).ConfigureAwait(false);
+        if (created.IsEmailFallbackSent || string.IsNullOrEmpty(created.Token))
+        {
+            throw new LumoAuthApprovalNotDeliveredException(
+                LumoAuthApprovalNotDeliveredException.ReasonEmailFallbackSent,
+                created.Message ?? "the user has no enrolled push device; an email notice was sent instead",
+                created.TaskId,
+                202);
+        }
         var result = await WaitForAsync(created.Token!, options, cancellationToken).ConfigureAwait(false);
         if (result.IsApproved)
         {

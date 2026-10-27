@@ -18,6 +18,7 @@ public static class ErrorCodes
     public const string Network = "NETWORK_ERROR";
     public const string ApprovalDenied = "APPROVAL_DENIED";
     public const string ApprovalTimeout = "APPROVAL_TIMEOUT";
+    public const string ApprovalNotDelivered = "APPROVAL_NOT_DELIVERED";
     public const string BudgetExceeded = "BUDGET_EXCEEDED";
 
     /// <summary>The default code for an HTTP status, used when the response body names none.</summary>

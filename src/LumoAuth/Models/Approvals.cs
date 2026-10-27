@@ -101,10 +101,14 @@ public sealed record ApprovalRequest
     }
 }
 
-/// <summary>The human who responded to an approval request.</summary>
+/// <summary>
+/// The human who responded to an approval request. The status endpoint sends
+/// <c>{"user_id": "…"}</c> once the request is approved; it does not echo the email address.
+/// </summary>
 public sealed record Approver
 {
     [JsonPropertyName("user_id")] public string? UserId { get; init; }
+    /// <summary>Not sent by current servers (they return only <c>user_id</c>); kept for older replies.</summary>
     [JsonPropertyName("email")] public string? Email { get; init; }
 }
 
@@ -116,8 +120,20 @@ public sealed record ApprovalResult
     public const string StatusDenied = "denied";
     public const string StatusExpired = "expired";
 
-    /// <summary><see cref="StatusPending"/>, <see cref="StatusApproved"/>, <see cref="StatusDenied"/>, or <see cref="StatusExpired"/>.</summary>
+    /// <summary>
+    /// The create call reached no push device. The server answered 202 and sent the user an email
+    /// notice without an approval link. There is no <see cref="Token"/> and nothing to poll.
+    /// </summary>
+    public const string StatusEmailFallbackSent = "email_fallback_sent";
+
+    /// <summary>
+    /// <see cref="StatusPending"/>, <see cref="StatusApproved"/>, <see cref="StatusDenied"/>,
+    /// <see cref="StatusExpired"/>, or (from the create call only) <see cref="StatusEmailFallbackSent"/>.
+    /// </summary>
     [JsonPropertyName("status")] public string? Status { get; init; }
+
+    /// <summary>The server's human-readable note, sent with <see cref="StatusEmailFallbackSent"/>.</summary>
+    [JsonPropertyName("message")] public string? Message { get; init; }
 
     /// <summary>The approval token; present it as the credential for the side-effecting call the approval authorises.</summary>
     [JsonPropertyName("approval_token")] public string? Token { get; init; }
@@ -135,4 +151,7 @@ public sealed record ApprovalResult
     public bool IsApproved => Status == StatusApproved;
     public bool IsPending => Status == StatusPending;
     public bool IsDenied => Status == StatusDenied;
+
+    /// <summary>True when the prompt reached no device and an email notice went out instead; never an approval.</summary>
+    public bool IsEmailFallbackSent => Status == StatusEmailFallbackSent;
 }

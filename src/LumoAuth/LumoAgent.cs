@@ -255,7 +255,10 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
         return Client.Agents.RegisterAsync(effective, cancellationToken);
     }
 
-    /// <summary>Exchanges the agent's token for one scoped to a secured MCP server.</summary>
+    /// <summary>
+    /// Exchanges the agent's token for one bound to a secured MCP server. <paramref name="serverId"/> is
+    /// the MCP server's https URL (its RFC 8707 resource identifier), for example <c>https://mcp.example.com/mcp</c>.
+    /// </summary>
     public Task<string> McpTokenAsync(string serverId, CancellationToken cancellationToken = default)
         => Client.Mcp.TokenAsync(serverId, null, cancellationToken);
 

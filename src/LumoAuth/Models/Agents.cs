@@ -122,7 +122,7 @@ public sealed record RegisterAgentRequest
     }
 }
 
-/// <summary>An audience-scoped token for a secured MCP server.</summary>
+/// <summary>A token bound to one secured MCP server (its <c>aud</c> is the server's resource URL).</summary>
 public sealed record McpToken(string AccessToken, string? TokenType, int ExpiresIn, string? Scope)
 {
     public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);

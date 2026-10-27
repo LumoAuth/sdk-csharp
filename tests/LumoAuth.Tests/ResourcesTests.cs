@@ -182,14 +182,15 @@ public class ResourcesTests
         _server.On("/orgs/acme/api/v1/agents/me/approvals", Reply.Json(new { status = "pending", approval_token = "apr_1", task_id = "t" }));
         _server.Queue("/orgs/acme/api/v1/agents/me/approvals/apr_1/status",
             Reply.Json(new { status = "pending" }),
-            Reply.Json(new { status = "approved", approved_by = new { email = "ada@acme.com" }, responded_at = "2026-10-08T10:00:00Z", impact = "high" }));
+            Reply.Json(new { status = "approved", approved_by = new { user_id = "u-ada" }, responded_at = "2026-10-08T10:00:00Z", impact = "high" }));
         var lumo = Lumo();
         var fast = new WaitOptions(TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(5));
         var request = new ApprovalRequest { TaskId = "t", Reason = "Wire", OnBehalfOf = "ada@acme.com", Impact = ApprovalImpact.High, Meta = new { amount = 4500 } };
         var result = await lumo.Approvals.RequireAsync(request, fast);
         Assert.True(result.IsApproved);
         Assert.Equal("apr_1", result.Token);
-        Assert.Equal("ada@acme.com", result.ApprovedBy!.Email);
+        Assert.Equal("u-ada", result.ApprovedBy!.UserId);
+        Assert.Null(result.ApprovedBy.Email);
         Assert.Equal(ApprovalImpact.High, result.Impact);
         Assert.Equal(new DateTimeOffset(2026, 10, 8, 10, 0, 0, TimeSpan.Zero), result.RespondedAt);
         var created = _server.Requests[0].Json();
@@ -206,6 +207,58 @@ public class ResourcesTests
         Assert.Equal(ErrorCodes.ApprovalTimeout, timeout.Code);
     }
 
+    [Fact]
+    public async Task ApprovalCreateReturnsTheEmailFallbackWithoutAToken()
+    {
+        _server.On("/orgs/acme/api/v1/agents/me/approvals", Reply.Json(202, new { status = "email_fallback_sent", message = "The user has no enrolled push device. An approval email was sent to them.", task_id = "t", impact = "high" }));
+        var request = new ApprovalRequest { TaskId = "t", Reason = "Wire", OnBehalfOf = "ada@acme.com" };
+        var created = await Lumo().Approvals.CreateAsync(request);
+        Assert.True(created.IsEmailFallbackSent);
+        Assert.Equal(ApprovalResult.StatusEmailFallbackSent, created.Status);
+        Assert.Null(created.Token);
+        Assert.False(created.IsApproved);
+        Assert.Equal("t", created.TaskId);
+        Assert.StartsWith("The user has no enrolled push device", created.Message);
+    }
+
+    [Fact]
+    public async Task ApprovalRequireRaisesNotDeliveredOnTheEmailFallbackAndDoesNotPoll()
+    {
+        _server.On("/orgs/acme/api/v1/agents/me/approvals", Reply.Json(202, new { status = "email_fallback_sent", message = "sent", task_id = "t" }));
+        var request = new ApprovalRequest { TaskId = "t", Reason = "Wire", OnBehalfOf = "ada@acme.com" };
+        var e = await Assert.ThrowsAsync<LumoAuthApprovalNotDeliveredException>(() => Lumo().Approvals.RequireAsync(request, new WaitOptions(TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(5))));
+        Assert.Equal(LumoAuthApprovalNotDeliveredException.ReasonEmailFallbackSent, e.Reason);
+        Assert.Equal(ErrorCodes.ApprovalNotDelivered, e.Code);
+        Assert.Equal("t", e.TaskId);
+        Assert.Equal(202, e.StatusCode);
+        Assert.Single(_server.Requests);
+        Assert.DoesNotContain(_server.Requests, r => r.Path.EndsWith("/status", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ApprovalNoEnrolledDeviceRaisesNotDelivered()
+    {
+        _server.On("/orgs/acme/api/v1/agents/me/approvals", Reply.Json(428, new { error = "no_enrolled_device", message = "The user has no enrolled push device." }));
+        var request = new ApprovalRequest { TaskId = "t", Reason = "Wire", OnBehalfOf = "ada@acme.com" };
+        var created = await Assert.ThrowsAsync<LumoAuthApprovalNotDeliveredException>(() => Lumo().Approvals.CreateAsync(request));
+        Assert.Equal(LumoAuthApprovalNotDeliveredException.ReasonNoEnrolledDevice, created.Reason);
+        Assert.Equal(428, created.StatusCode);
+        Assert.Equal("t", created.TaskId);
+        Assert.Equal("The user has no enrolled push device.", created.Message);
+        var required = await Assert.ThrowsAsync<LumoAuthApprovalNotDeliveredException>(() => Lumo().Approvals.RequireAsync(request));
+        Assert.Equal(LumoAuthApprovalNotDeliveredException.ReasonNoEnrolledDevice, required.Reason);
+        Assert.DoesNotContain(_server.Requests, r => r.Path.EndsWith("/status", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ApprovalOtherErrorsKeepTheirMapping()
+    {
+        _server.On("/orgs/acme/api/v1/agents/me/approvals", Reply.Json(403, new { error = "delegation_not_permitted", message = "no" }));
+        var request = new ApprovalRequest { TaskId = "t", Reason = "Wire", OnBehalfOf = "ada@acme.com" };
+        var e = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => Lumo().Approvals.RequireAsync(request));
+        Assert.Equal("delegation_not_permitted", e.Code);
+    }
+
     // ── jit ───────────────────────────────────────────────────────────
 
     [Fact]
@@ -217,7 +270,7 @@ public class ResourcesTests
         _server.On("/orgs/acme/api/v1/jit/request", Reply.Json(new { request_id = "req_1", status = "approved", granted_ttl = 300, authorization_details = new { type = "file_access" } }));
         _server.On("/orgs/acme/api/v1/jit/request/req_1/status", Reply.Json(new { request_id = "req_1", status = "pending" }));
         _server.On("/orgs/acme/api/v1/jit/request/req_1/token", Reply.Json(new { access_token = "jit-token", expires_in = 300 }));
-        _server.On("/orgs/acme/api/v1/jit/pending", Reply.Json(new[] { new { request_id = "req_2", status = "pending" } }));
+        _server.On("/orgs/acme/api/v1/jit/pending", Reply.Json(new { pending_requests = new[] { new { request_id = "req_2", status = "pending" } }, count = 1, data = new[] { new { request_id = "req_2", status = "pending" } }, pagination = new { total = 1 } }));
         var lumo = Lumo();
         var task = await lumo.Jit.CreateTaskAsync(CreateTaskRequest.Named("Analyse").OnBehalfOfUser("ada@acme.com"));
         Assert.Equal("task_1", task.TaskId);
@@ -231,7 +284,11 @@ public class ResourcesTests
         Assert.Equal("why", sent.GetProperty("justification").GetString());
         Assert.True((await lumo.Jit.StatusAsync("req_1")).IsPending);
         Assert.Equal("jit-token", (await lumo.Jit.TokenAsync("req_1")).AccessToken);
-        Assert.Equal("req_2", (await lumo.Jit.PendingAsync())[0].RequestId);
+        Assert.Equal("req_2", Assert.Single(await lumo.Jit.PendingAsync()).RequestId);
+        _server.On("/orgs/acme/api/v1/jit/pending", Reply.Json(new[] { new { request_id = "req_3", status = "pending" } }));
+        Assert.Equal("req_3", Assert.Single(await lumo.Jit.PendingAsync()).RequestId);
+        _server.On("/orgs/acme/api/v1/jit/pending", Reply.Json(new { pending_requests = Array.Empty<object>(), count = 0, data = Array.Empty<object>() }));
+        Assert.Empty(await lumo.Jit.PendingAsync());
         Assert.Equal("completed", (await lumo.Jit.EvaluateTaskAsync("task_1", new EvaluateTaskRequest(TaskResult.Failed, "boom")))["result"].GetString());
         Assert.Equal("failed", _server.Last.Json().GetProperty("result").GetString());
         await lumo.Jit.CompleteTaskAsync("task_1");
@@ -317,13 +374,32 @@ public class ResourcesTests
     {
         _server.On("/orgs/acme/api/v1/oauth/token", Reply.Json(new { access_token = "mcp-token", token_type = "Bearer", expires_in = 300, scope = "read" }));
         var lumo = _server.NewClient(configure: o => o.AccessToken = "agent-token");
-        var token = await lumo.Mcp.TokenDetailedAsync("urn:mcp:financial");
+        var token = await lumo.Mcp.TokenDetailedAsync("https://mcp.example.com/mcp");
         Assert.Equal("mcp-token", token.AccessToken);
         Assert.Equal(new[] { "read" }, token.Scopes);
         var form = _server.Last.Form();
         Assert.Equal("agent-token", form["subject_token"]);
-        Assert.Equal("urn:mcp:financial", form["audience"]);
-        await Assert.ThrowsAsync<LumoAuthConfigException>(() => Lumo().Mcp.TokenAsync("urn:mcp:financial"));
+        Assert.Equal("https://mcp.example.com/mcp", form["resource"]);
+        Assert.Equal("https://mcp.example.com/mcp", form["audience"]);
+        await lumo.Mcp.TokenAsync("http://localhost:8080/mcp");
+        Assert.Equal("http://localhost:8080/mcp", _server.Last.Form()["resource"]);
+        await Assert.ThrowsAsync<LumoAuthConfigException>(() => Lumo().Mcp.TokenAsync("https://mcp.example.com/mcp"));
+    }
+
+    [Theory]
+    [InlineData("urn:mcp:financial-data")]
+    [InlineData("server_123")]
+    [InlineData("ftp://mcp.example.com/mcp")]
+    [InlineData("https://mcp.example.com/mcp#frag")]
+    [InlineData("/mcp")]
+    [InlineData(" ")]
+    public async Task McpTokenRefusesAServerIdThatIsNotAnHttpUrl(string serverId)
+    {
+        var lumo = _server.NewClient(configure: o => o.AccessToken = "agent-token");
+        var e = await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Mcp.TokenAsync(serverId));
+        Assert.Contains("https URL", e.Message);
+        Assert.Contains("RFC 8707", e.Message);
+        Assert.Empty(_server.Requests);
     }
 
     [Fact]

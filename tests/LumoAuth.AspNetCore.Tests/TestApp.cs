@@ -61,6 +61,7 @@ public sealed class TestApp : IAsyncDisposable
         App.MapGet("/documents/{id}", (string id) => "doc " + id).RequireRelation("viewer", "document:{id}");
         App.MapGet("/abac/{id}", (string id) => "abac " + id).RequireAbac("document", "read", "{id}");
         App.MapGet("/authz/{id}", async (string id, ILumoAuthorization authz) => await authz.IsOwnerAsync("document:" + id) ? Results.Ok("owner") : Results.Forbid()).RequireAuthorization();
+        App.MapGet("/authz-abac/{id}", async (string id, ILumoAuthorization authz) => await authz.AbacAsync("document", "read", id) ? Results.Ok("abac") : Results.Forbid()).RequireAuthorization();
         App.MapGet("/principal", async (ILumoAuthorization authz) => { var p = await authz.GetPrincipalAsync(); return $"{p.Name}|{p.Options.UserId}"; }).RequireAuthorization();
         App.MapHealthChecks("/health");
         App.StartAsync().GetAwaiter().GetResult();

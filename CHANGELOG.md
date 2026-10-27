@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Fix:** an approval prompt that reaches no device is no longer an error with no detail. When the
+  user has no enrolled push device, the server answers 202 `email_fallback_sent` without an approval
+  token. `Approvals.CreateAsync` now returns that result (`IsEmailFallbackSent`, a null `Token`, the
+  server's `Message`) instead of throwing `LumoAuthValidationException`. `RequireAsync` throws the
+  new `LumoAuthApprovalNotDeliveredException` (code `APPROVAL_NOT_DELIVERED`) with the `Reason`
+  `email_fallback_sent` and does not poll. A 428 `no_enrolled_device` reply throws the same exception
+  with the `Reason` `no_enrolled_device` from both calls. The exception also carries `TaskId`.
+- **Fix:** MCP tokens are now bound to the MCP server. `Mcp.TokenAsync`, `TokenDetailedAsync` and
+  `LumoAgent.McpTokenAsync` send the server ID as the RFC 8707 `resource` parameter (and still as
+  `audience`). LumoAuth sets `aud` from `resource` only, so the old tokens were not bound. The server
+  ID must now be the server's absolute http(s) URL, for example `https://mcp.example.com/mcp`;
+  other IDs such as `urn:mcp:…` throw `LumoAuthValidationException`.
+- **Fix:** `Jit.PendingAsync` reads the `data` field of the server reply. It used to look for
+  `requests`, so it threw on every real reply.
+- **ASP.NET Core fix:** ABAC checks (`[RequireAbac]`, `ILumoAuthorization.AbacAsync`) never use the
+  API key, which the ABAC routes refuse with 401. They use the saved user token, or else the
+  incoming `Authorization: Bearer` token. Without either, the check is denied and a warning names
+  the cause. `LumoAuthPrincipal` gains `UserAccessToken`.
+- `Approver` docs note that the status reply sends only `user_id`; `ApprovalResult` gains `Message`.
 - **Fix:** checks about another subject now work. `CheckOptions.ForUser` used to send `user_id`,
   which the server ignores, so every such check answered for the API key's owner. The SDK now sends
   `"subject": {"type": "user", "id": …}`. The new `CheckOptions.ForAgent` names an agent. Check

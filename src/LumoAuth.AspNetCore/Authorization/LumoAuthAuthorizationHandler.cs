@@ -12,6 +12,9 @@ namespace LumoAuth.AspNetCore.Authorization;
 /// <see cref="AbacRequirement"/> against LumoAuth for the current principal. A LumoAuth failure
 /// (network, 5xx) leaves the requirement unmet, so the request ends in 403 rather than 500, and is
 /// logged at warning level.
+/// <para>An <see cref="AbacRequirement"/> runs with the signed-in user's own access token (it needs the
+/// <c>abac:read</c> scope). When the request has no user token, the requirement stays unmet and the
+/// handler logs why. It never sends the API key to the ABAC routes, which refuse API keys.</para>
 /// </summary>
 public sealed partial class LumoAuthAuthorizationHandler : IAuthorizationHandler
 {
@@ -55,7 +58,7 @@ public sealed partial class LumoAuthAuthorizationHandler : IAuthorizationHandler
                 {
                     PermissionRequirement p => await CheckAsync(principal, p, httpContext.RequestAborted).ConfigureAwait(false),
                     RelationRequirement r => await CheckAsync(principal, r, httpContext).ConfigureAwait(false),
-                    AbacRequirement a => await CheckAsync(principal, a, httpContext).ConfigureAwait(false),
+                    AbacRequirement a => await CheckAsync(principal, a, httpContext, _lumo, _logger).ConfigureAwait(false),
                     _ => false,
                 };
                 if (satisfied)
@@ -87,10 +90,16 @@ public sealed partial class LumoAuthAuthorizationHandler : IAuthorizationHandler
         return principal.Client.Zanzibar.CheckAsync(@object, requirement.Relation, "user:" + principal.Name, httpContext.RequestAborted);
     }
 
-    private static Task<bool> CheckAsync(LumoAuthPrincipal principal, AbacRequirement requirement, HttpContext httpContext)
+    private static Task<bool> CheckAsync(LumoAuthPrincipal principal, AbacRequirement requirement, HttpContext httpContext, LumoAuthClient root, ILogger logger)
     {
+        var client = principal.UserClient(root);
+        if (client is null)
+        {
+            logger.LogWarning(LumoAuthorization.NoUserTokenMessage, requirement.ResourceType, requirement.Action);
+            return Task.FromResult(false);
+        }
         var resourceId = requirement.ResourceIdTemplate is null ? null : Fill(requirement.ResourceIdTemplate, httpContext);
-        return principal.Client.Abac.IsAllowedAsync(new AbacCheck(requirement.ResourceType, requirement.Action, resourceId), httpContext.RequestAborted);
+        return client.Abac.IsAllowedAsync(new AbacCheck(requirement.ResourceType, requirement.Action, resourceId), httpContext.RequestAborted);
     }
 
     /// <summary>Fills <c>{name}</c> placeholders from route values, then the query string; a placeholder with no value is a validation error (denied).</summary>

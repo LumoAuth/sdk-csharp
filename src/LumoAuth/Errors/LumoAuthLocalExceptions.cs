@@ -72,6 +72,41 @@ public class LumoAuthApprovalTimeoutException : LumoAuthException
     public ApprovalResult Approval { get; }
 }
 
+/// <summary>
+/// The approval prompt reached no device, so no human can approve it in this call.
+/// <para><see cref="Reason"/> says why. <see cref="ReasonEmailFallbackSent"/> means the server
+/// answered 202: the user has no enrolled push device (or does not exist; the server gives the same
+/// answer on purpose) and got an email notice without an approval link. There is no approval token
+/// and nothing to poll. <see cref="ReasonNoEnrolledDevice"/> means the server answered 428: the user
+/// has no enrolled device and the email notice could not be sent either.</para>
+/// <para>This is never an approval. Tell the user to enrol a device in the LumoAuth push app.</para>
+/// </summary>
+public class LumoAuthApprovalNotDeliveredException : LumoAuthException
+{
+    /// <summary>The 202 reason: an email notice went out instead of a push prompt.</summary>
+    public const string ReasonEmailFallbackSent = "email_fallback_sent";
+
+    /// <summary>The 428 reason: no enrolled device, and the email notice could not be sent.</summary>
+    public const string ReasonNoEnrolledDevice = "no_enrolled_device";
+
+    public LumoAuthApprovalNotDeliveredException(string reason, string message, string? taskId = null, int statusCode = 0, Exception? innerException = null)
+        : base(ErrorCodes.ApprovalNotDelivered, message, innerException)
+    {
+        Reason = reason;
+        TaskId = taskId;
+        StatusCode = statusCode;
+    }
+
+    /// <summary><see cref="ReasonEmailFallbackSent"/> or <see cref="ReasonNoEnrolledDevice"/>.</summary>
+    public string Reason { get; }
+
+    /// <summary>The task ID from the server reply, when it sent one.</summary>
+    public string? TaskId { get; }
+
+    /// <summary>The HTTP status of the reply (202 or 428), or 0 when unknown.</summary>
+    public int StatusCode { get; }
+}
+
 /// <summary>The agent's budget policy blocks the action. <see cref="Budget"/> is the policy that did.</summary>
 public class LumoAuthBudgetExceededException : LumoAuthException
 {

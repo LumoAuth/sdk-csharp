@@ -542,8 +542,10 @@ builder.Services.AddAuthorization(o =>
 
 Which credential runs the check depends on the authentication scheme:
 
-- **The scheme saved the caller's access token.** Both LumoAuth schemes do this. The check runs with that token, so it asks about the caller. `[RequireAbac]` needs the `abac:read` scope on this token.
-- **No token was saved.** The check runs with the configured API key and names the signed-in user as the subject. That subject is the principal's `sub` claim, which is the user's LumoAuth ID for a LumoAuth sign-in. A principal whose `sub` is `agent_<id>` is checked as that agent. The API key then needs the `authz:check` scope. `[RequireAbac]` cannot work this way, because the ABAC routes do not accept API keys.
+- **The scheme saved the caller's access token.** Both LumoAuth schemes do this. The check runs with that token, so it asks about the caller.
+- **No token was saved.** The check runs with the configured API key and names the signed-in user as the subject. That subject is the principal's `sub` claim, which is the user's LumoAuth ID for a LumoAuth sign-in. A principal whose `sub` is `agent_<id>` is checked as that agent. The API key then needs the `authz:check` scope.
+
+ABAC checks (`[RequireAbac]` and `AbacAsync`) are different, because the ABAC routes do not accept API keys. They always run with the user's own access token, and that token needs the `abac:read` scope. The SDK takes the token that the scheme saved. In a web app, that is the token that OpenID Connect saved at sign-in, so keep `SaveTokens` on (the default). If no token was saved, the SDK takes the token from the request's `Authorization: Bearer` header. If neither exists, the check is denied and a warning is logged. The SDK never sends the API key to the ABAC routes.
 
 A missing permission gives 403, and a request without a signed-in principal gives 401. If LumoAuth cannot be reached, the request is denied with 403 and a warning is logged. It never fails with a 500.
 
@@ -554,7 +556,7 @@ app.MapDelete("/documents/{id}", async (string id, ILumoAuthorization authz) =>
     await authz.IsOwnerAsync($"document:{id}") ? Results.NoContent() : Results.Forbid());
 ```
 
-It offers `CanAsync`, `CanAllAsync`, `CanAnyAsync`, `HasRelationAsync`, `IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync` and `AbacAsync`. `GetPrincipalAsync` returns the resolved name and a `LumoAuthClient` that acts as that user. The same credential rules apply as for the attributes.
+It offers `CanAsync`, `CanAllAsync`, `CanAnyAsync`, `HasRelationAsync`, `IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync` and `AbacAsync`. `GetPrincipalAsync` returns the resolved name, a `LumoAuthClient` for the check and the user's access token (`UserAccessToken`) when the request has one. The same credential rules apply as for the attributes, so `AbacAsync` returns false when the request has no user token.
 
 #### Add a health check
 
@@ -626,16 +628,25 @@ catch (LumoAuthApprovalTimeoutException)
 {
     Notify("No answer within 3 minutes, so the wire was not sent.");
 }
+catch (LumoAuthApprovalNotDeliveredException e)
+{
+    // e.Reason is "email_fallback_sent" or "no_enrolled_device". Nothing was approved.
+    Notify("Ada has no phone enrolled for approvals. Ask her to install the LumoAuth app.");
+}
 ```
 
 By default, the SDK polls every 1.5 seconds for up to 90 seconds. A request that is still pending at the deadline, or that expired on the server, throws `LumoAuthApprovalTimeoutException`.
 
-To poll yourself, call `CreateAsync`. It returns at once with a pending `ApprovalResult` whose `Token` identifies the request. Later, `StatusAsync(token)` or `WaitForAsync(token)` reads the state, even from a different process. `StatusAsync` only reads, so a front end can safely poll it.
+To poll yourself, call `CreateAsync`. It returns at once with a pending `ApprovalResult` whose `Token` identifies the request. Later, `StatusAsync(token)` or `WaitForAsync(token)` reads the state, even from a different process. `StatusAsync` only reads, so a front end can safely poll it. When the request is approved, `ApprovedBy.UserId` is the LumoAuth ID of the person who approved it. The server does not send their email address.
 
-Two server rules apply to approvals:
+Sometimes the prompt reaches no phone:
 
-- An agent token that was created with the portal's "test token" button cannot create approvals. The server answers 403 with `test_token_not_accepted`.
-- When the user has no enrolled device, the server sends the user a plain email with no sign-in link. It answers 202 with the status `email_fallback_sent` and no approval token. See [Troubleshooting](#troubleshooting) for how the SDK reports this case.
+- **The user has no enrolled push device.** The server sends the user an email notice and answers 202 with the status `email_fallback_sent`. The email has no approval link, so the approval cannot happen in this call. `CreateAsync` returns an `ApprovalResult` whose `IsEmailFallbackSent` is true, whose `Token` is null and whose `Message` holds the server's note. There is nothing to poll. `RequireAsync` throws `LumoAuthApprovalNotDeliveredException` with the `Reason` `email_fallback_sent` and does not poll. The server gives the same answer when the user does not exist, so the call does not reveal which email addresses have accounts.
+- **The email could not be sent either.** The server answers 428 with `no_enrolled_device`. `CreateAsync` and `RequireAsync` throw `LumoAuthApprovalNotDeliveredException` with the `Reason` `no_enrolled_device`.
+
+Neither case is ever an approval. Tell the user to enroll a device in the LumoAuth mobile app, then ask again. `LumoAuthApprovalNotDeliveredException.TaskId` carries the task ID.
+
+An agent token that was created with the portal's "test token" button cannot create approvals. The server answers 403 with `test_token_not_accepted`.
 
 ### Request Just-in-Time permissions
 
@@ -662,7 +673,7 @@ The permission request uses RFC 9396 `authorization_details`. LumoAuth approves 
 
 `DelegateOnBehalfOfAsync(userToken)` makes later requests act for a user. `EvaluateTaskAsync` reports the task's outcome. Disposing the context calls `CompleteTaskAsync`.
 
-Human reviewers list pending requests with `lumo.Jit.PendingAsync()`. That call needs a user access token with the `jit:approve` scope. Agent and JIT tokens cannot call it.
+Human reviewers list pending requests with `lumo.Jit.PendingAsync()`. That call needs a user access token with the `jit:approve` scope. Agent and JIT tokens cannot call it. The SDK reads the list from the `data` field of the reply.
 
 ### Act on behalf of a user
 
@@ -698,13 +709,15 @@ The server checks the token against its declared type and answers `invalid_grant
 
 ### Get tokens for MCP servers
 
-An MCP token is limited to one secured MCP server:
+An MCP token is bound to one secured MCP server. Identify the server by its https URL, which is its RFC 8707 resource identifier:
 
 ```csharp
-string token = await agent.McpTokenAsync("server_123");
-McpToken detail = await agent.Mcp.TokenDetailedAsync("server_123", await agent.GetAccessTokenAsync());
+string token = await agent.McpTokenAsync("https://mcp.example.com/mcp");
+McpToken detail = await agent.Mcp.TokenDetailedAsync("https://mcp.example.com/mcp", await agent.GetAccessTokenAsync());
 // detail.AccessToken, detail.TokenType, detail.ExpiresIn and detail.Scope
 ```
+
+The SDK sends the URL as the token exchange `resource` parameter, and LumoAuth sets the token's `aud` to it. The MCP server checks that `aud` equals its own URL. The URL must be absolute and must not have a fragment. Plain `http` works only for localhost and private hosts. Any other server ID, such as `urn:mcp:financial-data`, throws `LumoAuthValidationException` before a request is sent.
 
 ### Give an agent a signing key (AAuth)
 
@@ -807,6 +820,7 @@ LumoAuthException                          Code
 ├── LumoAuthNetworkException               NETWORK_ERROR         transport failure or SDK timeout (InnerException)
 ├── LumoAuthApprovalDeniedException        APPROVAL_DENIED       a person said no (Approval)
 ├── LumoAuthApprovalTimeoutException       APPROVAL_TIMEOUT      nobody answered in time (Approval)
+├── LumoAuthApprovalNotDeliveredException  APPROVAL_NOT_DELIVERED  the prompt reached no device (Reason, TaskId)
 └── LumoAuthBudgetExceededException        BUDGET_EXCEEDED       the agent's daily budget is spent (Budget)
 ```
 
@@ -889,7 +903,7 @@ The tables list each method, what it does and the credential or scope that it ne
 | `Jit.CreateTaskAsync`, `RequestAsync`, `StatusAsync`, `TokenAsync`, `CompleteTaskAsync`, `EvaluateTaskAsync` | The JIT task and request lifecycle. `JitContext` wraps these calls. | Agent |
 | `Jit.PendingAsync` | Lists requests that are pending human review. | User token with `jit:approve` |
 | `Delegation.ConsentUrl`, `ExchangeCodeAsync`, `ExchangeAsync`, `ExchangeForResourceAsync`, `RefreshUserTokenAsync`, `RevokeAsync` | The steps of delegation. `DelegationChain` wraps these calls. | Agent |
-| `Mcp.TokenAsync`, `TokenDetailedAsync` | Gets a token for one MCP server. | Agent |
+| `Mcp.TokenAsync`, `TokenDetailedAsync` | Gets a token for one MCP server, which is named by its https URL. | Agent |
 
 ### Other entry points
 
@@ -913,11 +927,13 @@ The tables list each method, what it does and the credential or scope that it ne
 | A 404 with the code `SUBJECT_NOT_FOUND` on a check that uses `CheckOptions.ForUser` | The ID is not a LumoAuth user ID in this organization. An email address or your application's own user ID gives this error. | Pass the user's LumoAuth ID, the `sub` of the user's tokens. |
 | `LumoAuthValidationException` from `Abac.CheckBulkAsync` about one environment | The checks carry different `Context` values. The server applies one environment to every check in a bulk call. | Pass one environment as the second argument, or make separate `CheckAsync` calls. |
 | `Agents.MeAsync` returns an empty `Capabilities` list | The call used a user token without `authz:read`. | Request `authz:read`, or call it as the agent. |
-| `[RequireAbac]` always denies | The scheme saved no user token, or the token lacks `abac:read`. | Use a LumoAuth scheme that saves tokens, and request `abac:read`. |
+| `[RequireAbac]` always denies, and the log says that the request has no user access token | The scheme saved no user token, and the request has no `Authorization: Bearer` header. | Use a LumoAuth scheme that saves tokens (`SaveTokens`), and request `abac:read`. |
+| `[RequireAbac]` always denies with a 403 from LumoAuth in the log | The user token lacks `abac:read`. | Allow `abac:read` on the OAuth client and request it at sign-in. |
 | `invalid_grant` from a token exchange | The declared token type does not match the token. Or the subject is no longer active, or it is a JIT task token. | Declare the right `SubjectTokenType`, and exchange an active user's or agent's token. |
 | `invalid_request` from an on-behalf-of exchange with a refresh token | A refresh token cannot be the subject when an agent acts for a user. | Exchange the user's access token or ID token. |
 | A 403 with `test_token_not_accepted` from `Approvals.CreateAsync` | The agent used a portal test token. | Use the agent's real credentials. |
-| `LumoAuthValidationException` "the server did not return an approval_token" from `Approvals.CreateAsync` or `RequireAsync` | The user has no enrolled device. The server emailed them and answered 202 `email_fallback_sent`. | Ask the user to enroll the LumoAuth mobile app, then retry. |
+| `LumoAuthApprovalNotDeliveredException` from `Approvals.RequireAsync`, or `IsEmailFallbackSent` from `CreateAsync` | The user has no enrolled push device. With the `Reason` `email_fallback_sent`, an email notice went out. With `no_enrolled_device`, the email failed too. | Ask the user to enroll the LumoAuth mobile app, then retry. |
+| `LumoAuthValidationException` "invalid MCP server ID" from `Mcp.TokenAsync` | The server ID is not an absolute http(s) URL. | Pass the MCP server's https URL, for example `https://mcp.example.com/mcp`. |
 | `LumoAuthRateLimitException` | Too many requests. | Wait for `RetryAfter`, then retry. |
 | `LumoAuthConfigException` at construction | No credential, no agent client ID or secret, or no `OrgId` for a call under `/orgs/{orgId}`. | Set the options or the environment variables in [Configuration](#configuration). |
 

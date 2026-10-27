@@ -76,8 +76,10 @@ public class LumoAgentTests
         _server.On("/orgs/acme/api/v1/oauth/token", _ => _server.Last.Form().GetValueOrDefault("grant_type") == "client_credentials"
             ? Reply.Json(new { access_token = "agent-token", expires_in = 3600 })
             : Reply.Json(new { access_token = "mcp-token", expires_in = 300 }));
-        Assert.Equal("mcp-token", await agent.McpTokenAsync("urn:mcp:x"));
+        Assert.Equal("mcp-token", await agent.McpTokenAsync("https://mcp.example.com/mcp"));
         Assert.Equal("agent-token", _server.Last.Form()["subject_token"]);
+        Assert.Equal("https://mcp.example.com/mcp", _server.Last.Form()["resource"]);
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => agent.McpTokenAsync("urn:mcp:x"));
     }
 
     [Fact]

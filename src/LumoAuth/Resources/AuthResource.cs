@@ -139,7 +139,7 @@ public sealed class AuthResource
     }
 
     /// <summary>
-    /// An RFC 8693 exchange: the primitive behind delegation and MCP audience scoping. The subject
+    /// An RFC 8693 exchange: the primitive behind delegation and MCP token binding. The subject
     /// must still be an active principal: a deactivated or blocked user, or a suspended agent, gets
     /// <c>invalid_grant</c>. A JIT task token is never accepted as the subject.
     /// </summary>

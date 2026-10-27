@@ -1,11 +1,33 @@
 using LumoAuth.Models;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LumoAuth.AspNetCore.Authorization;
 
-/// <summary>The current principal, the client to check with, and the options that scope the check to them.</summary>
-public sealed record LumoAuthPrincipal(string Name, LumoAuthClient Client, CheckOptions Options);
+/// <summary>
+/// The current principal, the client to check with, and the options that scope the check to them.
+/// <para><see cref="UserAccessToken"/> is the signed-in user's own access token, when the request has
+/// one: the token that the authentication scheme saved (<c>HttpContext.GetTokenAsync("access_token")</c>),
+/// or else the incoming <c>Authorization: Bearer</c> token. ABAC checks need it, because the ABAC routes
+/// refuse API keys. It is null when neither is available.</para>
+/// </summary>
+public sealed record LumoAuthPrincipal(string Name, LumoAuthClient Client, CheckOptions Options, string? UserAccessToken = null)
+{
+    /// <summary>
+    /// A client that acts as the signed-in user, for the ABAC routes; null when the request has no
+    /// user access token. It never falls back to the API key.
+    /// </summary>
+    public LumoAuthClient? UserClient(LumoAuthClient root)
+    {
+        if (string.IsNullOrEmpty(UserAccessToken))
+        {
+            return null;
+        }
+        return ReferenceEquals(Client, root) ? root.WithAccessToken(UserAccessToken) : Client;
+    }
+}
 
 /// <summary>
 /// Authorization checks for the current request's principal, as a scoped service you inject into
@@ -15,8 +37,9 @@ public sealed record LumoAuthPrincipal(string Name, LumoAuthClient Client, Check
 ///     await authz.IsOwnerAsync($"document:{id}") ? Results.NoContent() : Results.Forbid());
 /// </code>
 /// When the principal signed in with a LumoAuth token (the bearer scheme, or OpenID Connect with
-/// saved tokens), checks run under that token, so they need no API key. Otherwise they run with the
-/// application's API key on behalf of the principal's name (the <c>sub</c>).
+/// saved tokens), checks run under that token, so they need no API key. Otherwise permission and
+/// relation checks run with the application's API key on behalf of the principal's name (the
+/// <c>sub</c>). ABAC checks always need the user's own token (see <see cref="AbacAsync"/>).
 /// </summary>
 public interface ILumoAuthorization
 {
@@ -38,7 +61,11 @@ public interface ILumoAuthorization
 
     Task<bool> IsOwnerAsync(string @object, CancellationToken cancellationToken = default);
 
-    /// <summary>An ABAC decision for the current principal.</summary>
+    /// <summary>
+    /// An ABAC decision for the current principal. The check runs with the user's own access token,
+    /// which needs the <c>abac:read</c> scope. Without a user token the call returns false (denied)
+    /// and logs a warning; it never sends the API key, because the ABAC routes refuse API keys.
+    /// </summary>
     Task<bool> AbacAsync(string resourceType, string action, string? resourceId = null, object? context = null, CancellationToken cancellationToken = default);
 
     /// <summary>The current authenticated principal, or a <see cref="LumoAuthPrincipalException"/> when there is none.</summary>
@@ -58,11 +85,13 @@ public sealed class LumoAuthorization : ILumoAuthorization
 {
     private readonly LumoAuthClient _lumo;
     private readonly IHttpContextAccessor _accessor;
+    private readonly ILogger _logger;
 
-    public LumoAuthorization(LumoAuthClient lumo, IHttpContextAccessor accessor)
+    public LumoAuthorization(LumoAuthClient lumo, IHttpContextAccessor accessor, ILogger<LumoAuthorization>? logger = null)
     {
         _lumo = lumo;
         _accessor = accessor;
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
     }
 
     public async Task<bool> CanAsync(string permission, CancellationToken cancellationToken = default)
@@ -98,7 +127,13 @@ public sealed class LumoAuthorization : ILumoAuthorization
     public async Task<bool> AbacAsync(string resourceType, string action, string? resourceId = null, object? context = null, CancellationToken cancellationToken = default)
     {
         var p = await GetPrincipalAsync(cancellationToken).ConfigureAwait(false);
-        return await p.Client.Abac.IsAllowedAsync(new AbacCheck(resourceType, action, resourceId) { Context = context }, cancellationToken).ConfigureAwait(false);
+        var client = p.UserClient(_lumo);
+        if (client is null)
+        {
+            _logger.LogWarning(NoUserTokenMessage, resourceType, action);
+            return false;
+        }
+        return await client.Abac.IsAllowedAsync(new AbacCheck(resourceType, action, resourceId) { Context = context }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<LumoAuthPrincipal> GetPrincipalAsync(CancellationToken cancellationToken = default)
@@ -107,7 +142,16 @@ public sealed class LumoAuthorization : ILumoAuthorization
         return await ResolveAsync(context, _lumo).ConfigureAwait(false);
     }
 
-    /// <summary>Resolves the principal of a request: its name, and a client that checks under its bearer token when one was saved.</summary>
+    /// <summary>The warning logged when an ABAC check is denied for want of a user access token.</summary>
+    internal const string NoUserTokenMessage =
+        "LumoAuth ABAC check {ResourceType}/{Action} denied: the request has no user access token. "
+        + "ABAC needs the signed-in user's token with the abac:read scope (save tokens on the authentication scheme, "
+        + "or send an Authorization: Bearer token); the organization API key is not accepted.";
+
+    /// <summary>
+    /// Resolves the principal of a request: its name, a client that checks under its saved token when
+    /// there is one (else the API-key client), and the user access token for ABAC.
+    /// </summary>
     internal static async Task<LumoAuthPrincipal> ResolveAsync(HttpContext context, LumoAuthClient lumo)
     {
         var user = context.User;
@@ -129,8 +173,21 @@ public sealed class LumoAuthorization : ILumoAuthorization
             // No default authentication scheme that can hand back tokens: fall through to the API key.
         }
         return string.IsNullOrEmpty(token)
-            ? new LumoAuthPrincipal(name, lumo, SubjectOptions(name))
-            : new LumoAuthPrincipal(name, lumo.WithAccessToken(token), CheckOptions.None);
+            ? new LumoAuthPrincipal(name, lumo, SubjectOptions(name), IncomingBearerToken(context.Request))
+            : new LumoAuthPrincipal(name, lumo.WithAccessToken(token), CheckOptions.None, token);
+    }
+
+    /// <summary>The token of an incoming <c>Authorization: Bearer</c> header, or null.</summary>
+    internal static string? IncomingBearerToken(HttpRequest request)
+    {
+        var header = request.Headers.Authorization.ToString();
+        const string Prefix = "Bearer ";
+        if (header.Length > Prefix.Length && header.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var token = header[Prefix.Length..].Trim();
+            return token.Length > 0 ? token : null;
+        }
+        return null;
     }
 
     /// <summary>

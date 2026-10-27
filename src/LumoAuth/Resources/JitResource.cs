@@ -84,18 +84,32 @@ public sealed class JitResource
     /// </summary>
     public async Task<IReadOnlyList<JitRequest>> PendingAsync(CancellationToken cancellationToken = default)
     {
-        // The endpoint returns either a bare array or an envelope with `requests`.
+        // The server replies {pending_requests, count, data, pagination}; `data` is the list. A bare
+        // array, `pending_requests` or the older `requests` key are read as fallbacks.
         var node = await _http.CallElementAsync(Routes.JitPending, null, null, cancellationToken).ConfigureAwait(false);
         if (node is null)
         {
             return Array.Empty<JitRequest>();
         }
-        var array = node.Value.ValueKind == JsonValueKind.Array ? node : Json.GetProperty(node, "requests");
+        var array = node.Value.ValueKind == JsonValueKind.Array ? node : FirstArray(node, "data", "pending_requests", "requests");
         if (array is not { ValueKind: JsonValueKind.Array })
         {
             throw new LumoAuthValidationException("could not decode the pending requests response");
         }
         return Json.ToList(array).Select(item => Json.Convert<JitRequest>(item, "jit.pending")!).ToArray();
+    }
+
+    private static JsonElement? FirstArray(JsonElement? node, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            var value = Json.GetProperty(node, key);
+            if (value is { ValueKind: JsonValueKind.Array })
+            {
+                return value;
+            }
+        }
+        return null;
     }
 
     private static void RequireTaskId(string? taskId)
