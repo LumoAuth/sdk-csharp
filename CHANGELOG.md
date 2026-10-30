@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.0 — 2026-10-30
+
 - **New:** per-tool MCP checks. `Mcp.AuthorizeToolAsync(serverId, subjectType, subjectId, tool)` lets
   an MCP server ask whether a user or agent may run one tool. The MCP server calls it with its own
   client-credentials token (scope `mcp:authorize`) and never forwards the caller's token.
