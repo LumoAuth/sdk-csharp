@@ -2,7 +2,7 @@
 
   <!-- Settings shared by every project in the repository. The package version is set once, here. -->
   <PropertyGroup>
-    <LumoAuthVersion>1.2.0</LumoAuthVersion>
+    <LumoAuthVersion>1.3.0</LumoAuthVersion>
     <Version>$(LumoAuthVersion)</Version>
 
     <TargetFramework>net8.0</TargetFramework>
