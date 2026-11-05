@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.0 — 2026-11-05
+
 - **Changed:** aligned the `LumoAuth` and `LumoAuth.AspNetCore` NuGet packages (`LumoAuthVersion` in
   `Directory.Build.props` and `SdkVersion.Version`) with the LumoAuth `1.3.0` SDK release train.
 
