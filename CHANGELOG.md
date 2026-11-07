@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.4.0 — 2026-11-06
+
 - **New:** `LumoAgent.ReportUsageAsync(tokens, costUsd)` and `Agents.ReportUsageAsync(...)`
   (`POST /agents/me/usage`) report the model tokens and cost that the agent used, returning a
   `UsageReportResult` (`Recorded`, `Budget`). LumoAuth does not see model calls, so token and cost
