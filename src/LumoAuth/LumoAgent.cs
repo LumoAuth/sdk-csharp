@@ -207,6 +207,27 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
         return fresh;
     }
 
+    /// <summary>
+    /// Report the model tokens and cost that the agent just used, for example the usage that the
+    /// model provider returned. LumoAuth does not see model calls, so token and cost limits count
+    /// only reported usage. The budget in the result also replaces the cached one, so
+    /// <see cref="CheckBudgetAsync"/> reflects the report without another request.
+    /// <code>
+    /// await agent.ReportUsageAsync(response.Usage.TotalTokens, 0.0042);
+    /// await agent.CheckBudgetAsync();   // LumoAuthBudgetExceededException once the budget is spent
+    /// </code>
+    /// </summary>
+    public async Task<UsageReportResult> ReportUsageAsync(long tokens, double costUsd = 0, CancellationToken cancellationToken = default)
+    {
+        var result = await Client.Agents.ReportUsageAsync(tokens, costUsd, cancellationToken).ConfigureAwait(false);
+        var cached = _info;
+        if (cached is not null)
+        {
+            _info = cached with { BudgetPolicy = result.Budget };
+        }
+        return result;
+    }
+
     /// <summary>The agent's capability slugs.</summary>
     public async Task<IReadOnlyList<string>> CapabilitiesAsync(CancellationToken cancellationToken = default)
         => (await InfoAsync(false, cancellationToken).ConfigureAwait(false)).Capabilities;

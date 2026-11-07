@@ -78,6 +78,9 @@ public static class Routes
     /// <summary>POST /orgs/{orgId}/api/v1/agents/register</summary>
     public const string AgentsRegister = "agents.register";
 
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/me/usage</summary>
+    public const string AgentsReportUsage = "agents.reportUsage";
+
     // ── approvals: Push approval for actions
     /// <summary>POST /orgs/{orgId}/api/v1/agents/me/approvals</summary>
     public const string ApprovalsCreate = "approvals.create";
@@ -180,6 +183,7 @@ public static class Routes
         ["agents.authorizeMcpTool"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/mcp/authorize"),
         ["agents.me"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me"),
         ["agents.register"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/register"),
+        ["agents.reportUsage"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/usage"),
         ["approvals.create"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals"),
         ["approvals.status"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me/approvals/{token}/status"),
         ["oauth.authorize"] = new Route("GET", "/orgs/{orgId}/api/v1/oauth/authorize"),

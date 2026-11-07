@@ -25,12 +25,44 @@ public sealed record AgentBudget : IRawPayload<AgentBudget>
 
     [JsonPropertyName("max_tokens_per_day")] public int MaxTokensPerDay { get; init; }
     [JsonPropertyName("tokens_used_today")] public int TokensUsedToday { get; init; }
+
+    /// <summary>
+    /// The server's own verdict (<c>exhausted</c>): true when any limit (calls, tokens or cost, per
+    /// hour, day or month) is reached; null when the server did not report it.
+    /// </summary>
+    [JsonPropertyName("exhausted")] public bool? ReportedExhausted { get; init; }
+
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AgentBudget WithRaw(JsonElement raw) => this with { Raw = raw };
 
-    /// <summary>Whether the daily token budget has been reached. A policy without a daily cap is never exhausted.</summary>
-    public bool Exhausted => MaxTokensPerDay > 0 && TokensUsedToday >= MaxTokensPerDay;
+    /// <summary>
+    /// Whether the agent's budget is spent, so the next metered call would get 429. Uses the server's
+    /// verdict when reported (any limit, any window); otherwise compares the daily token cap with
+    /// today's usage, and a policy without a daily cap is never exhausted.
+    /// </summary>
+    public bool Exhausted => ReportedExhausted ?? (MaxTokensPerDay > 0 && TokensUsedToday >= MaxTokensPerDay);
+}
+
+/// <summary>
+/// The answer to a usage report (<c>POST /agents/me/usage</c>): what LumoAuth recorded, and the
+/// agent's budget after it (the same shape as UserInfo's <c>budget_policy</c>;
+/// <see cref="AgentBudget.Exhausted"/> means that the next metered call gets 429).
+/// </summary>
+public sealed record UsageReportResult : IRawPayload<UsageReportResult>
+{
+    [JsonPropertyName("recorded")] public RecordedUsage Recorded { get; init; } = new();
+    [JsonPropertyName("budget")] public AgentBudget Budget { get; init; } = AgentBudget.None;
+    [JsonIgnore] public JsonElement Raw { get; init; }
+
+    public UsageReportResult WithRaw(JsonElement raw) => this with { Raw = raw };
+}
+
+/// <summary>The tokens and cost that LumoAuth added to the agent's budget windows.</summary>
+public sealed record RecordedUsage
+{
+    [JsonPropertyName("tokens")] public long Tokens { get; init; }
+    [JsonPropertyName("cost_usd")] public double CostUsd { get; init; }
 }
 
 /// <summary>The agent's own identity, capabilities, and workspace.</summary>

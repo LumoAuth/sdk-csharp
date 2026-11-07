@@ -56,6 +56,45 @@ public class LumoAgentTests
     }
 
     [Fact]
+    public async Task ReportUsagePostsAndRefreshesTheCachedBudget()
+    {
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", budget_policy = new { max_tokens_per_day = 1000, tokens_used_today = 0, exhausted = false } }));
+        _server.On("/orgs/acme/api/v1/agents/me/usage", Reply.Json(new { recorded = new { tokens = 1000, cost_usd = 0.02 }, budget = new { max_tokens_per_day = 1000, tokens_used_today = 1000, exhausted = true } }));
+        var agent = _server.NewAgent();
+        await agent.CheckBudgetAsync();
+
+        var result = await agent.ReportUsageAsync(1000, 0.02);
+
+        Assert.Equal("POST", _server.Last.Method);
+        Assert.Equal("/orgs/acme/api/v1/agents/me/usage", _server.Last.Path);
+        Assert.Contains("\"tokens\":1000", _server.Last.Body);
+        Assert.Contains("\"cost_usd\":0.02", _server.Last.Body);
+        Assert.Equal(1000, result.Recorded.Tokens);
+        Assert.True(result.Budget.Exhausted);
+        var requests = _server.Requests.Count;
+        await Assert.ThrowsAsync<LumoAuthBudgetExceededException>(() => agent.CheckBudgetAsync());
+        Assert.Equal(requests, _server.Requests.Count);
+
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => agent.ReportUsageAsync(-1));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => agent.ReportUsageAsync(0, 0));
+    }
+
+    [Fact]
+    public async Task BudgetGuardUsesTheServersVerdict()
+    {
+        // Any limit counts on the server (here calls per hour), not only the daily token cap.
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", budget_policy = new { max_api_calls_per_hour = 10, api_calls_this_hour = 10, max_tokens_per_day = 1000, tokens_used_today = 0, exhausted = true } }));
+        var agent = _server.NewAgent();
+        Assert.True((await agent.BudgetAsync()).ReportedExhausted);
+        await Assert.ThrowsAsync<LumoAuthBudgetExceededException>(() => agent.CheckBudgetAsync());
+
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", budget_policy = new { max_tokens_per_day = 100, tokens_used_today = 150, exhausted = false } }));
+        await agent.InfoAsync(refresh: true);
+        Assert.False((await agent.BudgetAsync()).Exhausted);
+        Assert.True(new AgentBudget { MaxTokensPerDay = 100, TokensUsedToday = 100 }.Exhausted);
+    }
+
+    [Fact]
     public async Task CapabilityAndBudgetGuards()
     {
         _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "tool:search" }, budget_policy = new { max_tokens_per_day = 100, tokens_used_today = 100 } }));

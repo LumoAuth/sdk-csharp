@@ -28,6 +28,32 @@ public sealed class AgentsResource
     /// describe the request LumoAuth received; values you pass under those names are kept under
     /// <c>pep</c>, the same rule as ABAC.
     /// </summary>
+    /// <summary>
+    /// Report the model tokens and cost that the agent used. LumoAuth does not see the agent's
+    /// model calls, so token and cost limits (<c>max_tokens_per_day</c>, <c>max_cost_per_month_usd</c>,
+    /// ...) count only the usage reported here. Report after each model call, or batch a few. The
+    /// report is not a metered call and is accepted when the budget is spent; the result's budget
+    /// says whether it is. Agent credentials only.
+    /// </summary>
+    public async Task<UsageReportResult> ReportUsageAsync(long tokens, double costUsd = 0, CancellationToken cancellationToken = default)
+    {
+        if (tokens < 0)
+        {
+            throw new LumoAuthValidationException("tokens must not be negative");
+        }
+        if (costUsd < 0 || !double.IsFinite(costUsd))
+        {
+            throw new LumoAuthValidationException("costUsd must be a non-negative number");
+        }
+        if (tokens == 0 && costUsd == 0)
+        {
+            throw new LumoAuthValidationException("report tokens or costUsd greater than zero");
+        }
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal) { ["tokens"] = tokens, ["cost_usd"] = costUsd };
+        return await _http.CallAsync<UsageReportResult>(Routes.AgentsReportUsage, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
+               ?? throw new LumoAuthValidationException("the usage endpoint returned no body");
+    }
+
     public async Task<AgentAskResult> AskAsync(string action, object? context = null, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(action))

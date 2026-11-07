@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **New:** `LumoAgent.ReportUsageAsync(tokens, costUsd)` and `Agents.ReportUsageAsync(...)`
+  (`POST /agents/me/usage`) report the model tokens and cost that the agent used, returning a
+  `UsageReportResult` (`Recorded`, `Budget`). LumoAuth does not see model calls, so token and cost
+  limits count only reported usage. The returned budget also refreshes `CheckBudgetAsync()`.
+- **Fixed:** `LumoAgent.CheckBudgetAsync()` and `AgentBudget.Exhausted` use the server's own verdict
+  when UserInfo reports `exhausted` (any limit, any window: calls, tokens or cost per hour, day or
+  month); the new `AgentBudget.ReportedExhausted` carries it. Without it (older servers), the daily
+  token cap is compared with today's usage, as before.
 - **Fixed:** `LumoAgent.HasCapabilityAsync` / `RequireCapabilityAsync` and
   `ClaimsPrincipal.HasCapability` match capability names the way the server does. The server stores
   capabilities in lower case with `.` between the parts, so a check for `tool:search_web` used to

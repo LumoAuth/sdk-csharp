@@ -586,6 +586,10 @@ IReadOnlyList<string> caps = await agent.CapabilitiesAsync();
 bool canSearch = await agent.HasCapabilityAsync("tool:search_web");
 AgentBudget budget = await agent.BudgetAsync();                  // MaxTokensPerDay, TokensUsedToday, Exhausted
 
+// LumoAuth does not see your model calls: report their tokens and cost so that token and
+// cost limits apply. The returned budget also refreshes CheckBudgetAsync().
+await agent.ReportUsageAsync(response.Usage.TotalTokens, 0.0042);
+
 AgentAskResult verdict = await agent.AskAsync("delete_file", new { path = "/finance/q4.xlsx" });
 // verdict.Allowed, verdict.Reason and verdict.AuditId
 
