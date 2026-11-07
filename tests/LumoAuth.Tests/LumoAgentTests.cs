@@ -41,6 +41,21 @@ public class LumoAgentTests
     }
 
     [Fact]
+    public async Task CapabilityGuardsMatchLikeTheServer()
+    {
+        // The server returns capabilities in their stored form.
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", capabilities = new[] { "tool.search_web", "invoices.*" } }));
+        var agent = _server.NewAgent();
+        Assert.True(await agent.HasCapabilityAsync("tool:search_web"));    // spelled as registered
+        Assert.True(await agent.HasCapabilityAsync("tool.search_web"));    // stored form
+        Assert.True(await agent.HasCapabilityAsync("invoices.approve"));   // through invoices.*
+        Assert.True(await agent.HasCapabilityAsync("Invoices:Read:Draft"));
+        Assert.False(await agent.HasCapabilityAsync("invoices"));          // a wildcard never covers its prefix
+        await agent.RequireCapabilityAsync("tool:search_web");
+        await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => agent.RequireCapabilityAsync("tool:send_email"));
+    }
+
+    [Fact]
     public async Task CapabilityAndBudgetGuards()
     {
         _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "tool:search" }, budget_policy = new { max_tokens_per_day = 100, tokens_used_today = 100 } }));

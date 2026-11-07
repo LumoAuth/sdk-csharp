@@ -601,6 +601,8 @@ await agent.RequireCapabilityAsync("tool:send_email");   // LumoAuthPermissionDe
 await agent.CheckBudgetAsync();                          // LumoAuthBudgetExceededException
 ```
 
+`HasCapabilityAsync` and `RequireCapabilityAsync` match names the way the server does. LumoAuth stores capabilities in lower case with `.` between the parts, so `"tool:search_web"` matches the stored `tool.search_web`. A held wildcard such as `tool.*` covers `tool.search_web`, but not `tool` itself. `AgentCapability.Normalize`, `AgentCapability.Covers` and `AgentCapability.AnyCovers` expose the same rules, and `ClaimsPrincipal.HasCapability` in `LumoAuth.AspNetCore` uses them.
+
 `LumoAgent` exposes the namespaces that an agent uses: `Agents`, `Approvals`, `Jit`, `Delegation`, `Mcp` and `Permissions`. `agent.Client` is the underlying `LumoAuthClient`.
 
 ### Ask a human for approval

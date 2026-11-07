@@ -211,9 +211,14 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     public async Task<IReadOnlyList<string>> CapabilitiesAsync(CancellationToken cancellationToken = default)
         => (await InfoAsync(false, cancellationToken).ConfigureAwait(false)).Capabilities;
 
-    /// <summary>Whether the agent holds a capability.</summary>
+    /// <summary>
+    /// Whether the agent holds a capability. Names match as on the server: <c>"tool:search_web"</c>
+    /// matches the stored <c>tool.search_web</c>, and a held <c>tool.*</c> covers it (see
+    /// <see cref="AgentCapability.Covers"/>). This checks only the agent's registered capabilities;
+    /// the Ask API also applies your policies and the token's scope.
+    /// </summary>
     public async Task<bool> HasCapabilityAsync(string capability, CancellationToken cancellationToken = default)
-        => (await CapabilitiesAsync(cancellationToken).ConfigureAwait(false)).Contains(capability, StringComparer.Ordinal);
+        => AgentCapability.AnyCovers(await CapabilitiesAsync(cancellationToken).ConfigureAwait(false), capability);
 
     /// <summary>
     /// The guard for a capability-gated method: returns normally when the agent holds the

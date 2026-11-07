@@ -51,9 +51,13 @@ public static class LumoAuthClaimsPrincipalExtensions
     public static IReadOnlyList<string> GetCapabilities(this ClaimsPrincipal principal)
         => principal?.FindAll(LumoAuthDefaults.CapabilityClaimType).Select(c => c.Value).ToArray() ?? Array.Empty<string>();
 
-    /// <summary>Whether the principal was issued a capability.</summary>
+    /// <summary>
+    /// Whether the principal's capabilities cover a capability. Names match as on the server
+    /// (<c>tool:search_web</c> matches <c>tool.search_web</c>; <c>invoices.*</c> covers
+    /// <c>invoices.read</c>); see <see cref="AgentCapability.Covers"/>.
+    /// </summary>
     public static bool HasCapability(this ClaimsPrincipal principal, string capability)
-        => principal?.HasClaim(LumoAuthDefaults.CapabilityClaimType, capability) == true;
+        => principal is not null && AgentCapability.AnyCovers(principal.GetCapabilities(), capability);
 
     /// <summary>Whether the principal is an agent (carries an <c>agent_id</c>).</summary>
     public static bool IsLumoAgent(this ClaimsPrincipal principal)
