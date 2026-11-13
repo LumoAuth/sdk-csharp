@@ -149,11 +149,11 @@ public static class Routes
     /// <summary>GET /api/v1/authz/permissions</summary>
     public const string PermissionsList = "permissions.list";
 
-    // ── webauth: Browser sign-in helpers served by the web firewall
+    // ── webauth: Sign-in helpers for applications that render their own sign-in form
     /// <summary>POST /orgs/{orgId}/check-email</summary>
     public const string WebCheckEmail = "web.checkEmail";
 
-    /// <summary>POST /orgs/{orgId}/magic-link</summary>
+    /// <summary>POST /orgs/{orgId}/api/v1/oauth/magic-link</summary>
     public const string WebMagicLink = "web.magicLink";
 
     // ── zanzibar: Relationship-based checks and expansion
@@ -206,7 +206,7 @@ public static class Routes
         ["permissions.checkBulk"] = new Route("POST", "/api/v1/authz/check-bulk"),
         ["permissions.list"] = new Route("GET", "/api/v1/authz/permissions"),
         ["web.checkEmail"] = new Route("POST", "/orgs/{orgId}/check-email"),
-        ["web.magicLink"] = new Route("POST", "/orgs/{orgId}/magic-link"),
+        ["web.magicLink"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/magic-link"),
         ["zanzibar.check"] = new Route("POST", "/api/v1/authz/zanzibar/check"),
         ["zanzibar.expand"] = new Route("POST", "/api/v1/authz/zanzibar/expand"),
     };
