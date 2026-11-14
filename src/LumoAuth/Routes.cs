@@ -150,7 +150,7 @@ public static class Routes
     public const string PermissionsList = "permissions.list";
 
     // ── webauth: Sign-in helpers for applications that render their own sign-in form
-    /// <summary>POST /orgs/{orgId}/check-email</summary>
+    /// <summary>POST /orgs/{orgId}/api/v1/oauth/check-email</summary>
     public const string WebCheckEmail = "web.checkEmail";
 
     /// <summary>POST /orgs/{orgId}/api/v1/oauth/magic-link</summary>
@@ -205,7 +205,7 @@ public static class Routes
         ["permissions.checkAny"] = new Route("POST", "/api/v1/authz/check-any"),
         ["permissions.checkBulk"] = new Route("POST", "/api/v1/authz/check-bulk"),
         ["permissions.list"] = new Route("GET", "/api/v1/authz/permissions"),
-        ["web.checkEmail"] = new Route("POST", "/orgs/{orgId}/check-email"),
+        ["web.checkEmail"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/check-email"),
         ["web.magicLink"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/magic-link"),
         ["zanzibar.check"] = new Route("POST", "/api/v1/authz/zanzibar/check"),
         ["zanzibar.expand"] = new Route("POST", "/api/v1/authz/zanzibar/expand"),
