@@ -72,7 +72,7 @@ var body = new Dictionary<string, object?>
 };
 
 // {orgId} is filled from the client's OrgId.
-JsonElement methods = await lumo.Transport.CallElementAsync(
+JsonElement? methods = await lumo.Transport.CallElementAsync(
     Routes.WebCheckEmail,
     null,
     ApiRequest.Json(body).NoAuth(),
@@ -88,7 +88,7 @@ JsonElement methods = await lumo.Transport.CallElementAsync(
 - **`AgentCapability.Normalize()` returns a different string.** It now returns `invoices:read` where 1.5.0 returned `invoices.read`. Update any code that stores or compares its output.
 - **A `-` no longer matches a `:` or a `.`.** `HasCapabilityAsync("invoices-read")` is now `false` for an agent that holds `invoices:read`, and a held `users:*` no longer covers `users-delete`. This also applies to `RequireCapabilityAsync()` and `ClaimsPrincipal.HasCapability()`. Write these names as `<resource>:<action>`.
 - **Register capabilities and request scopes in `<resource>:<action>` form.** LumoAuth refuses the dot form (`invoices.read`) when you register a capability, request a scope for its API or call `AskAsync()` as an agent. The SDK does not check this before it sends the request.
-- **Check your authorization policies on the `capability` claim.** `LumoAuth.AspNetCore` adds one `capability` claim for each capability, spelled exactly as LumoAuth returns it. `RequireClaim(LumoAuthDefaults.CapabilityClaimType, …)` compares exact strings and does not use the rules above. A capability held as `web:search` gives the claim value `web:search`, so a policy for `web.search` or `tool:search_web` does not match it. Use `ClaimsPrincipal.HasCapability()` to match the way the server does. The claim mapping did not change.
+- **Check your authorization policies on the `capability` claim.** `LumoAuth.AspNetCore` adds one `capability` claim for each capability, spelled exactly as LumoAuth returns it. `RequireClaim(LumoAuthDefaults.CapabilityClaimType, …)` compares exact strings and does not use the rules above. A capability held as `web:search` gives the claim value `web:search`, so a policy for `web.search` or `tool:search_web` does not match it. Use `ClaimsPrincipal.HasCapability()` to match by the server's rules. The claim mapping did not change.
 - **The default scope for delegation changed.** If your code calls `ConsentUrl(…)` without scopes and expects `read:documents`, pass `["read:documents"]`.
 - **Requests built from `Routes.WebCheckEmail` now go to the API endpoint.** Send the JSON body above with `NoAuth()`, instead of the form fields of the hosted page.
 - **No public API was added, removed or renamed.**
