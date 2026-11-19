@@ -53,8 +53,8 @@ public static class LumoAuthClaimsPrincipalExtensions
 
     /// <summary>
     /// Whether the principal's capabilities cover a capability. Names match as on the server
-    /// (<c>tool:search_web</c> matches <c>tool.search_web</c>; <c>invoices.*</c> covers
-    /// <c>invoices.read</c>); see <see cref="AgentCapability.Covers"/>.
+    /// (<c>web.search</c> matches <c>web:search</c>; <c>invoices:*</c> covers
+    /// <c>invoices:read</c>); see <see cref="AgentCapability.Covers"/>.
     /// </summary>
     public static bool HasCapability(this ClaimsPrincipal principal, string capability)
         => principal is not null && AgentCapability.AnyCovers(principal.GetCapabilities(), capability);

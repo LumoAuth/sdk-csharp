@@ -44,15 +44,16 @@ public class LumoAgentTests
     public async Task CapabilityGuardsMatchLikeTheServer()
     {
         // The server returns capabilities in their stored form.
-        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", capabilities = new[] { "tool.search_web", "invoices.*" } }));
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", capabilities = new[] { "web:search", "invoices:*" } }));
         var agent = _server.NewAgent();
-        Assert.True(await agent.HasCapabilityAsync("tool:search_web"));    // spelled as registered
-        Assert.True(await agent.HasCapabilityAsync("tool.search_web"));    // stored form
-        Assert.True(await agent.HasCapabilityAsync("invoices.approve"));   // through invoices.*
-        Assert.True(await agent.HasCapabilityAsync("Invoices:Read:Draft"));
+        Assert.True(await agent.HasCapabilityAsync("web:search"));         // stored form
+        Assert.True(await agent.HasCapabilityAsync("web.search"));         // '.' is folded into ':'
+        Assert.True(await agent.HasCapabilityAsync("invoices:approve"));   // through invoices:*
+        Assert.True(await agent.HasCapabilityAsync("Invoices.Read.Draft"));
         Assert.False(await agent.HasCapabilityAsync("invoices"));          // a wildcard never covers its prefix
-        await agent.RequireCapabilityAsync("tool:search_web");
-        await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => agent.RequireCapabilityAsync("tool:send_email"));
+        Assert.False(await agent.HasCapabilityAsync("web-search"));        // '-' is part of a name
+        await agent.RequireCapabilityAsync("web:search");
+        await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => agent.RequireCapabilityAsync("email:send"));
     }
 
     [Fact]
@@ -97,10 +98,10 @@ public class LumoAgentTests
     [Fact]
     public async Task CapabilityAndBudgetGuards()
     {
-        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "tool:search" }, budget_policy = new { max_tokens_per_day = 100, tokens_used_today = 100 } }));
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "web:search" }, budget_policy = new { max_tokens_per_day = 100, tokens_used_today = 100 } }));
         var agent = _server.NewAgent();
-        await agent.RequireCapabilityAsync("tool:search");
-        var denied = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => agent.RequireCapabilityAsync("tool:email"));
+        await agent.RequireCapabilityAsync("web:search");
+        var denied = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => agent.RequireCapabilityAsync("email:send"));
         Assert.Equal(0, denied.StatusCode);
         Assert.Equal(ErrorCodes.PermissionDenied, denied.Code);
         var budget = await Assert.ThrowsAsync<LumoAuthBudgetExceededException>(() => agent.CheckBudgetAsync());

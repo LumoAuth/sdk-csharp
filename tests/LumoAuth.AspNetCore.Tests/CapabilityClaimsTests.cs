@@ -11,14 +11,15 @@ public class CapabilityClaimsTests
     {
         // The bearer handler adds one claim per entry of the token's capabilities claim (stored form).
         var identity = new ClaimsIdentity("LumoAuth");
-        identity.AddClaim(new Claim(LumoAuthDefaults.CapabilityClaimType, "tool.search_web"));
-        identity.AddClaim(new Claim(LumoAuthDefaults.CapabilityClaimType, "invoices.*"));
+        identity.AddClaim(new Claim(LumoAuthDefaults.CapabilityClaimType, "web:search"));
+        identity.AddClaim(new Claim(LumoAuthDefaults.CapabilityClaimType, "invoices:*"));
         var principal = new ClaimsPrincipal(identity);
 
-        Assert.True(principal.HasCapability("tool:search_web"));
-        Assert.True(principal.HasCapability("invoices.approve"));
+        Assert.True(principal.HasCapability("web.search"));
+        Assert.True(principal.HasCapability("invoices:approve"));
         Assert.False(principal.HasCapability("invoices"));
-        Assert.False(principal.HasCapability("payments.read"));
-        Assert.False(new ClaimsPrincipal(new ClaimsIdentity()).HasCapability("tool.search_web"));
+        Assert.False(principal.HasCapability("invoices-approve"));
+        Assert.False(principal.HasCapability("payments:read"));
+        Assert.False(new ClaimsPrincipal(new ClaimsIdentity()).HasCapability("web:search"));
     }
 }

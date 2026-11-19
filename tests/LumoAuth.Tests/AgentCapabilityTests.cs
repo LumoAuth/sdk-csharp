@@ -39,16 +39,19 @@ public class AgentCapabilityTests
     [Fact]
     public void InlineRules()
     {
-        Assert.Equal("tool.search.web", AgentCapability.Normalize(" Tool:Search-Web "));
-        Assert.Equal("Ünits.read", AgentCapability.Normalize("Ünits.Read")); // ASCII only, as PHP strtolower
+        Assert.Equal("web:search", AgentCapability.Normalize(" Web.Search "));
+        Assert.Equal("pull-requests:comment", AgentCapability.Normalize("Pull-Requests.Comment")); // '-' is part of a name
+        Assert.Equal("Ünits:read", AgentCapability.Normalize("Ünits.Read")); // ASCII only, as PHP strtolower
         Assert.Equal(string.Empty, AgentCapability.Normalize(null));
-        Assert.True(AgentCapability.Covers("tool:search_web", "tool.search_web"));
-        Assert.True(AgentCapability.Covers("invoices.*", "invoices.read.draft"));
-        Assert.False(AgentCapability.Covers("invoices.*", "invoices"));
-        Assert.False(AgentCapability.Covers("*.read", "invoices.read"));
+        Assert.True(AgentCapability.Covers("web:search", "web.search"));
+        Assert.True(AgentCapability.Covers("invoices:*", "invoices:read:draft"));
+        Assert.True(AgentCapability.Covers("invoices.*", "invoices:read"));
+        Assert.False(AgentCapability.Covers("invoices:*", "invoices"));
+        Assert.False(AgentCapability.Covers("invoices:read", "invoices-read"));
+        Assert.False(AgentCapability.Covers("*:read", "invoices:read"));
         Assert.False(AgentCapability.Covers("*", ""));
-        Assert.True(AgentCapability.AnyCovers(new[] { null, "users.view" }, "users:view"));
-        Assert.False(AgentCapability.AnyCovers(Array.Empty<string>(), "users.view"));
-        Assert.False(AgentCapability.AnyCovers(null, "users.view"));
+        Assert.True(AgentCapability.AnyCovers(new[] { null, "users:view" }, "users.view"));
+        Assert.False(AgentCapability.AnyCovers(Array.Empty<string>(), "users:view"));
+        Assert.False(AgentCapability.AnyCovers(null, "users:view"));
     }
 }

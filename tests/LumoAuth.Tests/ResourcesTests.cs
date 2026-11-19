@@ -151,26 +151,26 @@ public class ResourcesTests
     [Fact]
     public async Task AgentsAskMeRegisterInfo()
     {
-        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(new { allowed = true, action = "send_email", reason = "policy allows", audit_id = "aud_1" }));
-        _server.On("/orgs/acme/api/v1/agents/me", Reply.Json(new { identity = new { id = "agent_1", name = "Bot" }, capabilities = new[] { "tool:a" }, workspace = new { id = "ws" } }));
+        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(new { allowed = true, action = "email:send", reason = "policy allows", audit_id = "aud_1" }));
+        _server.On("/orgs/acme/api/v1/agents/me", Reply.Json(new { identity = new { id = "agent_1", name = "Bot" }, capabilities = new[] { "documents:read" }, workspace = new { id = "ws" } }));
         _server.On("/orgs/acme/api/v1/agents/register", Reply.Json(new { agent_id = "agent_1", client_id = "c", status = "active" }));
-        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "agent_1", capabilities = new[] { "tool:a", "tool:b" }, budget_policy = new { max_tokens_per_day = 10, tokens_used_today = 10 }, roles = (string[]?)null }));
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "agent_1", capabilities = new[] { "documents:read", "documents:write" }, budget_policy = new { max_tokens_per_day = 10, tokens_used_today = 10 }, roles = (string[]?)null }));
         var lumo = Lumo();
-        var ask = await lumo.Agents.AskAsync("send_email", new { to = "cfo@acme.com" });
+        var ask = await lumo.Agents.AskAsync("email:send", new { to = "cfo@acme.com" });
         Assert.True(ask.Allowed);
         Assert.Equal("aud_1", ask.AuditId);
         Assert.Equal("cfo@acme.com", _server.Last.Json().GetProperty("context").GetProperty("to").GetString());
         var me = await lumo.Agents.MeAsync();
         Assert.Equal("agent_1", me.Id);
-        Assert.Equal(new[] { "tool:a" }, me.Capabilities);
-        var registration = await lumo.Agents.RegisterAsync(new RegisterAgentRequest { Name = "Bot", ClientId = "c", Capabilities = new[] { "tool:a" }, JwksUri = "https://a/.well-known/jwks.json" });
+        Assert.Equal(new[] { "documents:read" }, me.Capabilities);
+        var registration = await lumo.Agents.RegisterAsync(new RegisterAgentRequest { Name = "Bot", ClientId = "c", Capabilities = new[] { "documents:read" }, JwksUri = "https://a/.well-known/jwks.json" });
         Assert.Equal("agent_1", registration.AgentId);
         Assert.Equal("https://a/.well-known/jwks.json", _server.Last.Json().GetProperty("jwks_uri").GetString());
         var info = await lumo.Agents.InfoAsync();
         Assert.True(info.IsAgent);
         Assert.Empty(info.Roles);
         Assert.True((await lumo.Agents.BudgetAsync()).Exhausted);
-        Assert.Equal(new[] { "tool:a", "tool:b" }, await lumo.Agents.CapabilitiesAsync());
+        Assert.Equal(new[] { "documents:read", "documents:write" }, await lumo.Agents.CapabilitiesAsync());
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Agents.RegisterAsync(new RegisterAgentRequest { Name = "x" }));
     }
 

@@ -41,7 +41,7 @@ public class BearerAndAuthorizationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, user.StatusCode);
         Assert.Equal("u1|member||ada@acme.com|False", await user.Content.ReadAsStringAsync());
         using var agent = await _app.GetAsync("/me", "agent-token");
-        Assert.Equal("agent:1||tool:search||True", await agent.Content.ReadAsStringAsync());
+        Assert.Equal("agent:1||web:search||True", await agent.Content.ReadAsStringAsync());
         Assert.Equal("Bearer user-token", _app.Server.Requests[0].Header("Authorization"));
         Assert.Null(_app.Server.Requests[0].Header("X-API-Key"));
     }

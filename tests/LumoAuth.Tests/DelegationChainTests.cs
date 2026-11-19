@@ -24,14 +24,14 @@ public class DelegationChainTests
         _server.On("/orgs/acme/api/v1/oauth/token", request => request.Form()["grant_type"] switch
         {
             "client_credentials" => Reply.Json(new { access_token = "agent-token", expires_in = 3600 }),
-            "authorization_code" => Reply.Json(new { access_token = "user-token", refresh_token = "user-refresh", expires_in = 3600, scope = "read:documents" }),
+            "authorization_code" => Reply.Json(new { access_token = "user-token", refresh_token = "user-refresh", expires_in = 3600, scope = "documents:read" }),
             _ => Reply.Json(new { access_token = "delegated-token", expires_in = 300 }),
         });
         _server.On("/orgs/acme/api/v1/oauth/revoke", Reply.Empty(200));
         _server.On("/orgs/acme/api/v1/documents", Reply.Json(new { items = new[] { 1, 2 } }));
         var chain = new DelegationChain(_server.NewAgent(), "https://agent.example.com/callback");
 
-        var url = chain.ConsentUrl("s1", new[] { "read:documents" });
+        var url = chain.ConsentUrl("s1", new[] { "documents:read" });
         Assert.Contains("prompt=consent", url);
         Assert.Contains("access_type=offline", url);
         Assert.Contains("state=session%3As1", url);
@@ -52,7 +52,7 @@ public class DelegationChainTests
         Assert.Equal("agent-token", exchange["actor_token"]);
         Assert.True(chain.HasDelegation("s1"));
 
-        var child = await chain.DelegateToSubAgentAsync("s1", "sub-agent-token", new[] { "read:documents" });
+        var child = await chain.DelegateToSubAgentAsync("s1", "sub-agent-token", new[] { "documents:read" });
         Assert.Equal("delegated-token", child);
         Assert.Equal("sub-agent-token", _server.Last.Form()["actor_token"]);
 
@@ -61,6 +61,14 @@ public class DelegationChainTests
         Assert.Equal("user-refresh", _server.Last.Form()["token"]);
         Assert.Empty(chain.ActiveSessions);
         await Assert.ThrowsAsync<LumoAuthConfigException>(() => chain.ExchangeAsync("s1"));
+    }
+
+    [Fact]
+    public void ConsentUrlDefaultsToDocumentsRead()
+    {
+        var chain = new DelegationChain(_server.NewAgent(), "https://agent.example.com/callback");
+        Assert.Contains("scope=documents%3Aread", chain.ConsentUrl("s1"));
+        Assert.Equal(new[] { "documents:read" }, LumoAuth.Models.ConsentUrlRequest.DefaultScopes);
     }
 
     [Fact]

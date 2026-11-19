@@ -100,7 +100,7 @@ public sealed record AgentRegistration : IRawPayload<AgentRegistration>
 ///     Name = "Document Analyser",
 ///     ClientId = clientId,
 ///     Description = "Summarises documents",
-///     Capabilities = ["read:documents", "tool:search_web"],
+///     Capabilities = ["documents:read", "web:search"],
 ///     JwksUri = "https://agent.example.com/.well-known/jwks.json",
 /// }
 /// </code>

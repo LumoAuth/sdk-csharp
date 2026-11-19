@@ -118,11 +118,11 @@ public sealed record TokenExchangeRequest(string SubjectToken)
 /// <param name="RedirectUri">where consent returns the user. Required.</param>
 public sealed record ConsentUrlRequest(string ClientId, string RedirectUri)
 {
-    public static readonly IReadOnlyList<string> DefaultScopes = new[] { "read:documents" };
+    public static readonly IReadOnlyList<string> DefaultScopes = new[] { "documents:read" };
 
     private readonly IReadOnlyList<string> _scopes = DefaultScopes;
 
-    /// <summary>The permissions being requested; defaults to <see cref="DefaultScopes"/>.</summary>
+    /// <summary>The scopes being requested; defaults to <see cref="DefaultScopes"/> (<c>documents:read</c>).</summary>
     public IReadOnlyList<string> Scopes
     {
         get => _scopes;

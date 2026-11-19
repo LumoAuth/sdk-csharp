@@ -116,10 +116,10 @@ using LumoAuth.Models;
 
 using var agent = LumoAgent.FromEnvironment();
 
-await agent.RequireCapabilityAsync("tool:send_email");    // throws if the agent was never granted it
+await agent.RequireCapabilityAsync("email:send");         // throws if the agent was never granted it
 await agent.CheckBudgetAsync();                            // throws when today's budget is spent
 
-if (!await agent.IsAllowedAsync("send_email", new { to = "cfo@acme.com" }))
+if (!await agent.IsAllowedAsync("email:send", new { to = "cfo@acme.com" }))
 {
     return;                                                // policy said no; LumoAuth recorded the decision
 }
@@ -412,7 +412,7 @@ string? email = me.Email;                                   // typed properties 
 string? dept = me.Claim("department")?.GetString();         // any other claim
 JsonElement raw = me.Raw;                                   // every field that the server sent
 
-TokenResponse svc = await lumo.Auth.ClientCredentialsAsync(clientId, clientSecret, ["read:documents"]);
+TokenResponse svc = await lumo.Auth.ClientCredentialsAsync(clientId, clientSecret, ["documents:read"]);
 TokenResponse fresh = await lumo.Auth.RefreshTokenAsync(new RefreshTokenRequest(refreshToken, clientId, clientSecret));
 await lumo.Auth.RevokeAsync(new RevokeRequest(token) { ClientId = clientId, ClientSecret = clientSecret });
 ```
@@ -484,7 +484,7 @@ For each request with `Authorization: Bearer …`, the handler calls LumoAuth's 
 ```csharp
 app.MapGet("/admin", () => "…").RequireAuthorization(new AuthorizeAttribute { Roles = "admin" });
 app.MapGet("/tools/search", () => "…")
-   .RequireAuthorization(p => p.RequireClaim(LumoAuthDefaults.CapabilityClaimType, "tool:search_web"));
+   .RequireAuthorization(p => p.RequireClaim(LumoAuthDefaults.CapabilityClaimType, "web:search"));
 
 app.MapGet("/api/me", (ClaimsPrincipal user) => new
 {
@@ -578,19 +578,19 @@ using var agent = new LumoAgent(new LumoAgentOptions
     ClientId = Environment.GetEnvironmentVariable("AGENT_CLIENT_ID"),
     ClientSecret = Environment.GetEnvironmentVariable("AGENT_CLIENT_SECRET"),
     OrgId = "acme-corp",
-    Scopes = ["agent:act", "read:documents"],
+    Scopes = ["agent:act", "documents:read"],
 });
 
 AgentIdentity who = await agent.IdentityAsync();                 // cached; IdentityAsync(refresh: true) reloads it
 IReadOnlyList<string> caps = await agent.CapabilitiesAsync();
-bool canSearch = await agent.HasCapabilityAsync("tool:search_web");
+bool canSearch = await agent.HasCapabilityAsync("web:search");
 AgentBudget budget = await agent.BudgetAsync();                  // MaxTokensPerDay, TokensUsedToday, Exhausted
 
 // LumoAuth does not see your model calls: report their tokens and cost so that token and
 // cost limits apply. The returned budget also refreshes CheckBudgetAsync().
 await agent.ReportUsageAsync(response.Usage.TotalTokens, 0.0042);
 
-AgentAskResult verdict = await agent.AskAsync("delete_file", new { path = "/finance/q4.xlsx" });
+AgentAskResult verdict = await agent.AskAsync("files:delete", new { path = "/finance/q4.xlsx" });
 // verdict.Allowed, verdict.Reason and verdict.AuditId
 
 string bearer = await agent.GetAccessTokenAsync();                // for requests that you make yourself
@@ -601,11 +601,11 @@ string bearer = await agent.GetAccessTokenAsync();                // for request
 Two guard methods throw when their condition fails:
 
 ```csharp
-await agent.RequireCapabilityAsync("tool:send_email");   // LumoAuthPermissionDeniedException, decided locally
+await agent.RequireCapabilityAsync("email:send");        // LumoAuthPermissionDeniedException, decided locally
 await agent.CheckBudgetAsync();                          // LumoAuthBudgetExceededException
 ```
 
-`HasCapabilityAsync` and `RequireCapabilityAsync` match names the way the server does. LumoAuth stores capabilities in lower case with `.` between the parts, so `"tool:search_web"` matches the stored `tool.search_web`. A held wildcard such as `tool.*` covers `tool.search_web`, but not `tool` itself. `AgentCapability.Normalize`, `AgentCapability.Covers` and `AgentCapability.AnyCovers` expose the same rules, and `ClaimsPrincipal.HasCapability` in `LumoAuth.AspNetCore` uses them.
+`HasCapabilityAsync` and `RequireCapabilityAsync` match names the way the server does. A capability is one of the agent's scope values, written `<resource>:<action>`; LumoAuth refuses the dot form (`web.search`) when you register a capability or request a scope. The match ignores ASCII case and reads a `.` as `:` only when it compares, so a dotted permission slug such as `web.search` matches the held `web:search`. A `-` is part of a name: `web-search` is a different capability. A held wildcard such as `web:*` covers `web:search`, but not `web` itself. `AgentCapability.Normalize`, `AgentCapability.Covers` and `AgentCapability.AnyCovers` expose the same rules, and `ClaimsPrincipal.HasCapability` in `LumoAuth.AspNetCore` uses them.
 
 `LumoAgent` exposes the namespaces that an agent uses: `Agents`, `Approvals`, `Jit`, `Delegation`, `Mcp` and `Permissions`. `agent.Client` is the underlying `LumoAuthClient`.
 
@@ -689,13 +689,13 @@ Delegation uses RFC 8693 token exchange. The user consents once. The agent then 
 ```csharp
 var chain = new DelegationChain(agent, "https://agent.example.com/callback");
 
-string consentUrl = chain.ConsentUrl("session-1", ["read:documents"]);
+string consentUrl = chain.ConsentUrl("session-1", ["documents:read"]);
 // Send the user to consentUrl. Your callback receives ?code=…
 await chain.HandleConsentCallbackAsync("session-1", code);
 
 JsonElement? docs = await chain.RequestJsonAsync("session-1", "GET", "/orgs/acme-corp/api/v1/documents");
 
-string childToken = await chain.DelegateToSubAgentAsync("session-1", summariserToken, ["read:documents"]);
+string childToken = await chain.DelegateToSubAgentAsync("session-1", summariserToken, ["documents:read"]);
 IReadOnlyList<string> actors = DelegationChain.ActorChain(childToken);   // outermost actor first
 
 await chain.RevokeAsync("session-1");

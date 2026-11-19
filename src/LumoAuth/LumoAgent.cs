@@ -12,8 +12,8 @@ namespace LumoAuth;
 /// <code>
 /// var agent = LumoAgent.FromEnvironment(); // AGENT_CLIENT_ID, AGENT_CLIENT_SECRET, LUMOAUTH_*
 ///
-/// bool allowed = await agent.IsAllowedAsync("document.read", new { id = "doc_99" });
-/// await agent.RequireCapabilityAsync("tool:search_web");     // throws LumoAuthPermissionDeniedException
+/// bool allowed = await agent.IsAllowedAsync("document:read", new { id = "doc_99" });
+/// await agent.RequireCapabilityAsync("web:search");          // throws LumoAuthPermissionDeniedException
 /// ApprovalResult approval = await agent.Approvals.RequireAsync(new ApprovalRequest
 /// {
 ///     TaskId = "wire-001", Reason = "Wire $4,500 to INV-7741", OnBehalfOf = "ada@acme.com", Impact = ApprovalImpact.High,
@@ -233,8 +233,8 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
         => (await InfoAsync(false, cancellationToken).ConfigureAwait(false)).Capabilities;
 
     /// <summary>
-    /// Whether the agent holds a capability. Names match as on the server: <c>"tool:search_web"</c>
-    /// matches the stored <c>tool.search_web</c>, and a held <c>tool.*</c> covers it (see
+    /// Whether the agent holds a capability. Names match as on the server: <c>"Web:Search"</c>
+    /// matches the held <c>web:search</c>, and a held <c>web:*</c> covers it (see
     /// <see cref="AgentCapability.Covers"/>). This checks only the agent's registered capabilities;
     /// the Ask API also applies your policies and the token's scope.
     /// </summary>

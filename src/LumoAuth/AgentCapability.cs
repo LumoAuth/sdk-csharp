@@ -7,17 +7,21 @@ namespace LumoAuth;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The server stores every capability in one form and matches it with two wildcards, so
-/// comparing capability strings with <c>==</c> gets both wrong: <c>tool:search_web</c> is
-/// stored as <c>tool.search_web</c>, and <c>invoices.*</c> covers <c>invoices.read</c>.
+/// A capability is one of the agent's OAuth scope values, in the form
+/// <c>&lt;resource&gt;:&lt;action&gt;</c> (<c>invoices:read</c>, <c>web:search</c>).
+/// LumoAuth refuses the dot form (<c>invoices.read</c>) when a capability is registered or a
+/// scope is requested for its API. The server compares capabilities in one canonical form with
+/// two wildcards, so comparing capability strings with <c>==</c> gets both wrong: a dotted
+/// permission slug such as <c>invoices.read</c> compares equal to <c>invoices:read</c>, and
+/// <c>invoices:*</c> covers <c>invoices:read</c>.
 /// </para>
 /// <list type="bullet">
-/// <item><description><b>Stored form.</b> Trimmed, ASCII letters lower-cased, <c>:</c> and
-/// <c>-</c> turned into <c>.</c>, runs of <c>.</c> collapsed, <c>.</c> trimmed from both
-/// ends.</description></item>
+/// <item><description><b>Canonical form</b> (used only to compare). Trimmed, ASCII letters lower-cased, <c>.</c> turned
+/// into <c>:</c>, runs of <c>:</c> collapsed, <c>:</c> trimmed from both ends. A <c>-</c> is
+/// part of a name (<c>pull-requests:comment</c>), not a separator.</description></item>
 /// <item><description><b>Wildcards.</b> <c>*</c> covers every action. A name that ends in
-/// <c>.*</c> covers every action under that prefix, at any depth, but not the prefix itself:
-/// <c>invoices.*</c> covers <c>invoices.read</c>, never <c>invoices</c>. A <c>*</c> anywhere
+/// <c>:*</c> covers every action under that prefix, at any depth, but not the prefix itself:
+/// <c>invoices:*</c> covers <c>invoices:read</c>, never <c>invoices</c>. A <c>*</c> anywhere
 /// else is an ordinary character.</description></item>
 /// </list>
 /// <para>
@@ -30,10 +34,13 @@ public static class AgentCapability
     /// <summary>The bare wildcard that covers every action.</summary>
     public const string Wildcard = "*";
 
+    /// <summary>Separates the resource from the action, and further parts.</summary>
+    private const char Separator = ':';
+
     /// <summary>
-    /// Returns a capability in the form that the server stores it: <c>"Invoices:Read"</c> and
-    /// <c>"invoices-read"</c> both become <c>"invoices.read"</c>. Only ASCII letters are
-    /// lower-cased, as on the server.
+    /// Returns a capability in the canonical form that the server compares: <c>"Invoices.Read"</c> and
+    /// <c>"invoices::read"</c> both become <c>"invoices:read"</c>, while <c>"invoices-read"</c>
+    /// stays as it is. Only ASCII letters are lower-cased, as on the server.
     /// </summary>
     public static string Normalize(string? capability)
     {
@@ -52,7 +59,7 @@ public static class AgentCapability
             end--;
         }
         var builder = new StringBuilder(end - start);
-        var lastDot = false;
+        var lastSeparator = false;
         for (var i = start; i < end; i++)
         {
             var c = capability[i];
@@ -60,30 +67,31 @@ public static class AgentCapability
             {
                 c = (char)(c + ('a' - 'A'));
             }
-            else if (c is ':' or '-')
+            else if (c == '.')
             {
-                c = '.';
+                c = Separator;
             }
-            if (c == '.')
+            if (c == Separator)
             {
-                if (lastDot)
+                if (lastSeparator)
                 {
                     continue;
                 }
-                lastDot = true;
+                lastSeparator = true;
             }
             else
             {
-                lastDot = false;
+                lastSeparator = false;
             }
             builder.Append(c);
         }
-        return builder.ToString().Trim('.');
+        return builder.ToString().Trim(Separator);
     }
 
     /// <summary>
     /// Whether one capability covers an action, in any spelling of either.
-    /// <c>Covers("users:*", "USERS-DELETE")</c> is true; <c>Covers("invoices.*", "invoices")</c> is false.
+    /// <c>Covers("users:*", "USERS.DELETE")</c> is true; <c>Covers("invoices:*", "invoices")</c>
+    /// and <c>Covers("invoices:read", "invoices-read")</c> are false.
     /// </summary>
     public static bool Covers(string? capability, string? action)
     {
@@ -97,7 +105,7 @@ public static class AgentCapability
         {
             return true;
         }
-        if (cap.EndsWith(".*", StringComparison.Ordinal))
+        if (cap.EndsWith(":*", StringComparison.Ordinal))
         {
             return act.StartsWith(cap[..^1], StringComparison.Ordinal);
         }

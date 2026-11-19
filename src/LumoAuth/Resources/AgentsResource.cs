@@ -7,7 +7,7 @@ namespace LumoAuth.Resources;
 /// <summary>
 /// Agent identity: the Ask API for preflight authorization, self-inspection, and registration.
 /// <code>
-/// AgentAskResult decision = await lumo.Agents.AskAsync("document.read", new { id = "doc_99" });
+/// AgentAskResult decision = await lumo.Agents.AskAsync("document:read", new { id = "doc_99" });
 /// if (!decision.Allowed) throw new InvalidOperationException(decision.Reason);
 /// </code>
 /// </summary>

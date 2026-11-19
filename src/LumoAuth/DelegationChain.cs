@@ -21,7 +21,7 @@ namespace LumoAuth;
 /// </list>
 /// <code>
 /// var chain = new DelegationChain(agent, "https://agent.example.com/callback");
-/// string url = chain.ConsentUrl("session-1", ["read:documents"]);
+/// string url = chain.ConsentUrl("session-1", ["documents:read"]);
 /// // ... the user completes consent, your callback receives `code` ...
 /// await chain.HandleConsentCallbackAsync("session-1", code);
 /// var docs = await chain.RequestAsync&lt;JsonElement?&gt;("session-1", "GET", "/orgs/acme/api/v1/documents");

@@ -74,7 +74,7 @@ public sealed class TestApp : IAsyncDisposable
         {
             "Bearer admin-token" => Reply.Json(new { sub = "u-admin", email = "admin@acme.com", roles = new[] { "admin" } }),
             "Bearer user-token" => Reply.Json(new { sub = "u1", email = "ada@acme.com", roles = new[] { "member" } }),
-            "Bearer agent-token" => Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "tool:search" } }),
+            "Bearer agent-token" => Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "web:search" } }),
             _ => Reply.Json(401, new { error = "invalid_token" }),
         });
         Server.On("/api/v1/authz/check", request =>
