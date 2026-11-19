@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.6.0 — 2026-11-18
+
 - **Changed:** capability matching (`AgentCapability`, `LumoAgent.HasCapabilityAsync` /
   `RequireCapabilityAsync` and the ASP.NET Core `ClaimsPrincipal.HasCapability` extension) follows
   the server's `<resource>:<action>` form, such as `invoices:read` and `invoices:*`. LumoAuth
