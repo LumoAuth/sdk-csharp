@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.7.0 — 2026-11-26
+
 - **New:** custom domains. Set `CustomDomain` on `LumoAuthOptions`, `LumoAgentOptions` or
   `AAuthClientOptions`, or set `LUMOAUTH_CUSTOM_DOMAIN`, when your organization serves LumoAuth on
   its own domain, such as `auth.acme.com`. Every request then goes to that domain, and no path
