@@ -121,6 +121,52 @@ public static class AAuthVerifier
         };
     }
 
+    /// <summary>
+    /// Reads the AAuth issuer of an organization that has a custom domain. The AAuth issuer keeps
+    /// the platform form on every host (<c>https://app.lumoauth.dev/orgs/acme-corp/api/v1</c>), so
+    /// it is never derived from the domain: this call reads the <c>issuer</c> member of the issuer
+    /// metadata document at <c>{customDomain}/api/v1/.well-known/aauth-issuer</c>. Read it once and
+    /// keep it, for example in a <see cref="JwksCache"/>:
+    /// <code>
+    /// var keys = new JwksCache(await AAuthVerifier.DiscoverIssuerAsync("auth.acme.com"));
+    /// </code>
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">the custom domain is empty or malformed</exception>
+    /// <exception cref="LumoAuthValidationException">the document names no issuer</exception>
+    public static async Task<string> DiscoverIssuerAsync(string customDomain, HttpClient? httpClient = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(customDomain))
+        {
+            throw new LumoAuthConfigException("a custom domain is required to read the AAuth issuer from it");
+        }
+        var transport = new HttpTransport(new HttpTransport.Config(null, null, null, null, null, httpClient, false, null, null) { CustomDomain = customDomain });
+        try
+        {
+            return await DiscoverIssuerAsync(transport, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (transport.OwnsHttpClient)
+            {
+                transport.HttpClient.Dispose();
+            }
+        }
+    }
+
+    /// <summary>The <c>issuer</c> member of the AAuth issuer metadata document that the transport's organization serves.</summary>
+    internal static async Task<string> DiscoverIssuerAsync(HttpTransport transport, CancellationToken cancellationToken)
+    {
+        var metadata = await transport.CallAsync<AAuthIssuerMetadata>(Routes.AAuthIssuerMetadata, null, ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false);
+        var issuer = metadata?.Issuer?.Trim();
+        if (string.IsNullOrEmpty(issuer)
+            || !Uri.TryCreate(issuer, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            throw new LumoAuthValidationException("the AAuth issuer metadata names no issuer");
+        }
+        return issuer;
+    }
+
     /// <summary>Retrieves an AAuth issuer's signing keys from <c>{issuer}/aauth/jwks.json</c>.</summary>
     public static async Task<Jwks> FetchIssuerJwksAsync(string issuer, HttpClient? httpClient = null, CancellationToken cancellationToken = default)
     {

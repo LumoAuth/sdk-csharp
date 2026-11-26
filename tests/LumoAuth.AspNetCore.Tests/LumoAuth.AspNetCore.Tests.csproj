@@ -16,6 +16,8 @@
   <ItemGroup>
     <!-- The in-process fake LumoAuth server is shared with the core suite. -->
     <Compile Include="../LumoAuth.Tests/Support/FakeServer.cs" Link="Support/FakeServer.cs" />
+    <!-- So is the locator of the cross-SDK contract (sdk-contract), for the vector cases. -->
+    <Compile Include="../LumoAuth.Tests/Support/ContractFiles.cs" Link="Support/ContractFiles.cs" />
   </ItemGroup>
 
 </Project>

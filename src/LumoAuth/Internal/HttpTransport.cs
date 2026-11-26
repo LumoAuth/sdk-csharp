@@ -34,7 +34,14 @@ public sealed class HttpTransport
         HttpClient? HttpClient,
         bool SkipCertValidation,
         IReadOnlyDictionary<string, string>? Headers,
-        string? UserAgent);
+        string? UserAgent)
+    {
+        /// <summary>The organization's custom domain. When it is set, it replaces <see cref="BaseUrl"/> and no path carries <c>/orgs/{orgId}</c>.</summary>
+        public string? CustomDomain { get; init; }
+    }
+
+    /// <summary>The path segment that names the organization on the platform host. A custom domain serves the same routes without it.</summary>
+    private const string OrgSegment = "/orgs/{orgId}";
 
     private readonly string? _orgId;
     private readonly string? _apiKey;
@@ -44,11 +51,13 @@ public sealed class HttpTransport
 
     public HttpTransport(Config config)
     {
-        if (string.IsNullOrWhiteSpace(config.BaseUrl))
+        CustomDomain = Internal.CustomDomain.Normalize(config.CustomDomain);
+        if (CustomDomain is null && string.IsNullOrWhiteSpace(config.BaseUrl))
         {
             throw new LumoAuthConfigException("a base URL is required");
         }
-        BaseUrl = config.BaseUrl.Trim().TrimEnd('/');
+        // A custom domain wins: the base URL is then not used for any request.
+        BaseUrl = CustomDomain ?? config.BaseUrl!.Trim().TrimEnd('/');
         _orgId = EmptyToNull(config.OrgId);
         _apiKey = EmptyToNull(config.ApiKey);
         _tokenProvider = config.TokenProvider;
@@ -81,9 +90,21 @@ public sealed class HttpTransport
 
     // ── Accessors ─────────────────────────────────────────────────────
 
+    /// <summary>Where requests go: the custom domain when one is set, otherwise the LumoAuth region URL. No trailing slash.</summary>
     public string BaseUrl { get; }
 
+    /// <summary>The organization's custom domain as <c>https://host[:port]</c>, or null when none is set.</summary>
+    public string? CustomDomain { get; }
+
     public string? OrgId => _orgId;
+
+    /// <summary>
+    /// The organization's OAuth and OpenID Connect issuer, the <c>iss</c> of those tokens: the bare
+    /// custom domain when one is set, otherwise <c>{BaseUrl}/orgs/{orgId}/api/v1</c>. The AAuth
+    /// issuer is not this value on a custom domain: see <see cref="AAuth.AAuthClient.GetIssuerAsync"/>.
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">no custom domain and no org ID are configured</exception>
+    public string Issuer => CustomDomain ?? BaseUrl + OrgPath("");
 
     public string? ApiKey => _apiKey;
 
@@ -107,13 +128,22 @@ public sealed class HttpTransport
 
     // ── Route resolution ──────────────────────────────────────────────
 
-    /// <summary>Resolves a route name plus params to a concrete method and path, filling <c>{orgId}</c> from the client.</summary>
+    /// <summary>
+    /// Resolves a route name plus params to a concrete method and path, filling <c>{orgId}</c> from
+    /// the client. This is the one place that turns a route into an address: on a custom domain the
+    /// path loses its <c>/orgs/{orgId}</c> segment, and no org ID is needed. A route without that
+    /// segment keeps its path.
+    /// </summary>
     public Routes.Route Resolve(string routeName, IReadOnlyDictionary<string, string>? parameters = null)
     {
         var route = Routes.Get(routeName);
         var filled = parameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(parameters, StringComparer.Ordinal);
+        if (CustomDomain is not null)
+        {
+            return new Routes.Route(route.Method, Routes.BuildPath(WithoutOrgSegment(route.Path), filled));
+        }
         if (route.Path.Contains("{orgId}", StringComparison.Ordinal)
             && (!filled.TryGetValue("orgId", out var org) || string.IsNullOrWhiteSpace(org)))
         {
@@ -127,15 +157,48 @@ public sealed class HttpTransport
         return new Routes.Route(route.Method, Routes.BuildPath(route.Path, filled));
     }
 
-    /// <summary>Prefixes a path with the org-scoped API base.</summary>
+    /// <summary>
+    /// Prefixes a path with the organization's API base: <c>/orgs/{orgId}/api/v1</c> on the platform
+    /// host, <c>/api/v1</c> on a custom domain.
+    /// </summary>
     public string OrgPath(string path)
     {
+        if (CustomDomain is not null)
+        {
+            return WithoutOrgSegment(Routes.OrgScopedPrefix) + path;
+        }
         if (_orgId is null)
         {
             throw new LumoAuthConfigException(
                 "org ID is required for this call - pass OrgId in the options or set LUMOAUTH_ORG_ID");
         }
         return Routes.BuildPath(Routes.OrgScopedPrefix, new Dictionary<string, string> { ["orgId"] = _orgId }) + path;
+    }
+
+    /// <summary>A route template without the leading <c>/orgs/{orgId}</c> segment; other templates are returned as they are.</summary>
+    private static string WithoutOrgSegment(string template)
+    {
+        return template.StartsWith(OrgSegment + "/", StringComparison.Ordinal) ? template[OrgSegment.Length..] : template;
+    }
+
+    /// <summary>
+    /// On a custom domain, a path that the caller wrote in the platform form loses the segment of the
+    /// client's own organization. Without a known org ID the path is sent as given: the SDK does
+    /// not guess which segment names an organization.
+    /// </summary>
+    private string OnCustomDomain(string path)
+    {
+        if (CustomDomain is null || _orgId is null)
+        {
+            return path;
+        }
+        var own = "/orgs/" + Routes.PathEncode(_orgId);
+        if (!path.StartsWith(own, StringComparison.Ordinal))
+        {
+            return path;
+        }
+        // The segment must end there: "/orgs/acme" is not a prefix of "/orgs/acme-corp/...".
+        return path.Length == own.Length || path[own.Length] is '/' or '?' ? path[own.Length..] : path;
     }
 
     // ── Calls ─────────────────────────────────────────────────────────
@@ -188,7 +251,7 @@ public sealed class HttpTransport
         var target = pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                      || pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             ? pathOrUrl
-            : BaseUrl + pathOrUrl;
+            : BaseUrl + OnCustomDomain(pathOrUrl);
         if (req.QueryParams.Count > 0)
         {
             target += (target.Contains('?', StringComparison.Ordinal) ? "&" : "?")

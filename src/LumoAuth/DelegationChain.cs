@@ -60,6 +60,7 @@ public sealed class DelegationChain
         {
             BaseUrl = agent.BaseUrl,
             OrgId = agent.OrgId,
+            CustomDomain = agent.CustomDomain,
             CredentialOptional = true,
             HttpClient = (agent as LumoAgent)?.Client.Transport.HttpClient,
         });

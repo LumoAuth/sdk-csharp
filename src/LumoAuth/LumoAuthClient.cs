@@ -17,8 +17,8 @@ namespace LumoAuth;
 /// bool ok = await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser(userId));
 /// AbacDecision decision = await lumo.Abac.CheckAsync(new AbacCheck("document", "read", "doc-123"));
 /// </code>
-/// Every option falls back to an environment variable (<c>LUMOAUTH_URL</c>, <c>LUMOAUTH_ORG_ID</c>,
-/// <c>LUMOAUTH_API_KEY</c>), so <see cref="FromEnvironment"/> is enough in a configured environment.
+/// The connection options fall back to environment variables (<c>LUMOAUTH_URL</c>, <c>LUMOAUTH_ORG_ID</c>,
+/// <c>LUMOAUTH_API_KEY</c>, <c>LUMOAUTH_CUSTOM_DOMAIN</c>), so <see cref="FromEnvironment"/> is enough in a configured environment.
 /// <para>A <c>LumoAuthClient</c> is immutable and safe for concurrent use. Build one per credential
 /// and share it (register it as a singleton).</para>
 /// </summary>
@@ -28,6 +28,8 @@ public sealed class LumoAuthClient : IDisposable
     public const string DefaultBaseUrl = LumoAuthOptions.DefaultBaseUrl;
 
     private readonly HttpTransport _http;
+    private readonly string? _clientId;
+    private readonly string? _clientSecret;
 
     /// <summary>A client from explicit options; unset members fall back to <c>LUMOAUTH_*</c> environment variables.</summary>
     /// <exception cref="LumoAuthConfigException">no credential is configured and <see cref="LumoAuthOptions.CredentialOptional"/> is false</exception>
@@ -35,11 +37,14 @@ public sealed class LumoAuthClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         var config = options.ToTransportConfig();
-        if (!options.CredentialOptional && config.ApiKey is null && config.TokenProvider is null)
+        var hasClientCredentials = !string.IsNullOrWhiteSpace(options.ClientId) && !string.IsNullOrWhiteSpace(options.ClientSecret);
+        if (!options.CredentialOptional && config.ApiKey is null && config.TokenProvider is null && !hasClientCredentials)
         {
             throw new LumoAuthConfigException(
-                "a credential is required: set ApiKey (or LUMOAUTH_API_KEY), AccessToken, TokenProvider, or CredentialOptional");
+                "a credential is required: set ApiKey (or LUMOAUTH_API_KEY), AccessToken, TokenProvider, ClientId with ClientSecret, or CredentialOptional");
         }
+        _clientId = options.ClientId;
+        _clientSecret = options.ClientSecret;
         _http = new HttpTransport(config);
         Auth = new AuthResource(_http);
         Permissions = new PermissionsResource(_http);
@@ -50,6 +55,7 @@ public sealed class LumoAuthClient : IDisposable
         Jit = new JitResource(_http);
         Approvals = new ApprovalsResource(_http);
         Mcp = new McpResource(_http, Auth);
+        Poppy = new PoppyResource(_http, _clientId, _clientSecret);
     }
 
     /// <summary>A client credentialed with an API key, the common backend case.</summary>
@@ -90,10 +96,24 @@ public sealed class LumoAuthClient : IDisposable
     /// <summary>Audience-scoped tokens for secured MCP servers.</summary>
     public McpResource Mcp { get; }
 
+    /// <summary>Personal Agent Protocol: verifies the requests that personal agents send to your API, and looks up or ends their Sessions.</summary>
+    public PoppyResource Poppy { get; }
+
     // ── Configuration ─────────────────────────────────────────────────
 
-    /// <summary>The configured instance URL, without a trailing slash.</summary>
+    /// <summary>Where requests go, without a trailing slash: the custom domain when one is set, otherwise the instance URL.</summary>
     public string BaseUrl => _http.BaseUrl;
+
+    /// <summary>The organization's custom domain as <c>https://host[:port]</c>, or null when none is set.</summary>
+    public string? CustomDomain => _http.CustomDomain;
+
+    /// <summary>
+    /// The organization's OAuth and OpenID Connect issuer, the <c>iss</c> of those tokens: the bare
+    /// custom domain when one is set, otherwise <c>{BaseUrl}/orgs/{OrgId}/api/v1</c>. The AAuth
+    /// issuer is not this value on a custom domain: see <see cref="AAuth.AAuthClient.GetIssuerAsync"/>.
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">no custom domain and no org ID are configured</exception>
+    public string Issuer => _http.Issuer;
 
     /// <summary>The configured organization slug, when there is one.</summary>
     public string? OrgId => _http.OrgId;
@@ -106,6 +126,9 @@ public sealed class LumoAuthClient : IDisposable
     /// <summary>
     /// Sends an authenticated request to any LumoAuth endpoint and decodes the JSON response into
     /// <typeparamref name="T"/>. The path is joined to the base URL; an absolute URL is used as-is.
+    /// On a custom domain, give the path without <c>/orgs/{orgId}</c>, or build it with
+    /// <see cref="OrgPath"/>. A path that starts with the segment of this client's own organization
+    /// loses that segment when the org ID is configured.
     /// Non-2xx responses become the typed exceptions in <see cref="LumoAuth.Errors"/>.
     /// <code>
     /// var page = await lumo.RequestAsync&lt;UsersPage&gt;("GET", lumo.OrgPath("/admin/users?page=2"));
@@ -133,7 +156,8 @@ public sealed class LumoAuthClient : IDisposable
 
     /// <summary>
     /// Prefixes a path with this client's org-scoped API base, so callers building requests by hand
-    /// do not hardcode the layout: <c>lumo.OrgPath("/admin/users")</c> is <c>/orgs/acme-corp/api/v1/admin/users</c>.
+    /// do not hardcode the layout: <c>lumo.OrgPath("/admin/users")</c> is <c>/orgs/acme-corp/api/v1/admin/users</c>
+    /// on the platform host and <c>/api/v1/admin/users</c> on a custom domain.
     /// </summary>
     public string OrgPath(string path) => _http.OrgPath(path);
 
@@ -148,6 +172,9 @@ public sealed class LumoAuthClient : IDisposable
     /// </code>
     /// The call resolves the current bearer token, so refresh it per token lifetime when using
     /// short-lived agent tokens.
+    /// <para>The generated client builds every path with <c>/orgs/{orgId}</c>, as the OpenAPI
+    /// document gives it. A custom domain answers 404 on those paths, so use the generated client
+    /// with the platform URL and the org ID, not with a custom domain.</para>
     /// </summary>
     public async Task<ApiClientConfig> ApiClientConfigAsync(CancellationToken cancellationToken = default)
     {
@@ -183,7 +210,10 @@ public sealed class LumoAuthClient : IDisposable
         {
             BaseUrl = BaseUrl,
             OrgId = OrgId,
+            CustomDomain = CustomDomain,
             AccessToken = accessToken,
+            ClientId = _clientId,
+            ClientSecret = _clientSecret,
             HttpClient = _http.HttpClient,
             Timeout = _http.Timeout,
         });

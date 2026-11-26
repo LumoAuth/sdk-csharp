@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- **New:** custom domains. Set `CustomDomain` on `LumoAuthOptions`, `LumoAgentOptions` or
+  `AAuthClientOptions`, or set `LUMOAUTH_CUSTOM_DOMAIN`, when your organization serves LumoAuth on
+  its own domain, such as `auth.acme.com`. Every request then goes to that domain, and no path
+  carries the `/orgs/{orgId}` segment. The organization ID is not needed, the OAuth and OpenID Connect issuer is
+  the bare domain (`lumo.Issuer`), and the base URL is not used. Before this change, an SDK that pointed at
+  a custom domain got 404 on every organization route. `LumoAuth.AspNetCore` reads
+  `LumoAuth:CustomDomain` for the bearer scheme, the OpenID Connect sign-in (authority, issuer and
+  discovery document), the authorization checks, the health check and the routes for personal
+  agents. `lumo.OrgPath("/x")` returns `/api/v1/x` on a custom domain. A value with a path, a
+  query, a fragment or credentials throws `LumoAuthConfigException` when the client is created.
+  Nothing changes for a client without a custom domain.
+- **New:** `AAuthClient.GetIssuerAsync()` returns the AAuth issuer in every configuration. The
+  AAuth issuer keeps the platform form (`https://app.lumoauth.dev/orgs/acme-corp/api/v1`) on a
+  custom domain, so the client reads it there from the issuer metadata document of the domain and
+  keeps it. `AAuthClientOptions.Issuer` sets it without a request, and
+  `AAuthVerifier.DiscoverIssuerAsync(customDomain)` reads it for a resource server. On a custom
+  domain the `AAuthClient.Issuer` property throws `LumoAuthConfigException` until the issuer is
+  configured or read. Without a custom domain it returns the same value as before.
+- **New:** `lumo.Poppy` verifies the requests that personal agents send to your own API (Personal
+  Agent Protocol). `VerifyRequestAsync` forwards the method, the public URL and the protocol's
+  headers of a request, and returns a `PoppyVerification`. A verified result says which personal
+  agent, user and Session the request is from. A refusal carries the response to relay unchanged.
+  `GetSessionStatusAsync` returns the state of a Session and `EndSessionAsync` ends one.
+  `PoppyResource.BuildVerifyBody` builds the request body without sending it. A status other than
+  200 throws the usual API exception, and a 200 answer of any other shape throws
+  `LumoAuthValidationException`. It is never returned as verified.
+- **New:** `LumoAuthOptions.ClientId` and `ClientSecret` hold the credentials of a confidential
+  application whose allowed scopes include `poppy:verify`. Only the `lumo.Poppy` calls use them,
+  over HTTP Basic, and those calls never send the API key or a bearer token. A client that has
+  both values needs no other credential.
+- **New (`LumoAuth.AspNetCore`):** `app.UsePoppySessions()` protects the routes that personal
+  agents call. Mark them with `[RequirePoppySession("orders:read")]` on controllers and actions,
+  or with `.RequirePoppySession("orders:read")` on minimal API endpoints and route groups. A
+  verified request reaches the handler, which reads the result with
+  `HttpContext.GetPoppyVerification()`. A refusal is relayed unchanged, and an SDK error becomes a
+  500 that carries nothing of the error. The URL is built from `LumoAuth:Poppy:PublicOrigin`
+  (`LumoAuthPoppyOptions`) and the raw path of the request, never from the `Host` header.
+  `HttpResponse.WritePoppyRefusalAsync` relays a refusal from your own code.
+
 ## 1.6.0 — 2026-11-18
 
 - **Changed:** capability matching (`AgentCapability`, `LumoAgent.HasCapabilityAsync` /

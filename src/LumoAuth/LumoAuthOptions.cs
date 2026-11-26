@@ -2,7 +2,8 @@ namespace LumoAuth;
 
 /// <summary>
 /// Settings for a <see cref="LumoAuthClient"/>. Every unset member falls back to an environment
-/// variable (<c>LUMOAUTH_URL</c>, <c>LUMOAUTH_ORG_ID</c>, <c>LUMOAUTH_API_KEY</c>), so an empty
+/// variable (<c>LUMOAUTH_URL</c>, <c>LUMOAUTH_ORG_ID</c>, <c>LUMOAUTH_API_KEY</c>,
+/// <c>LUMOAUTH_CUSTOM_DOMAIN</c>), so an empty
 /// options object is enough in a configured deployment. The plain members bind from configuration
 /// (<c>appsettings.json</c>, the <c>LumoAuth</c> section) in ASP.NET Core.
 /// <code>
@@ -22,12 +23,21 @@ public sealed class LumoAuthOptions
     public const string EnvBaseUrl = "LUMOAUTH_URL";
     public const string EnvOrgId = "LUMOAUTH_ORG_ID";
     public const string EnvApiKey = "LUMOAUTH_API_KEY";
+    public const string EnvCustomDomain = "LUMOAUTH_CUSTOM_DOMAIN";
 
     /// <summary>The LumoAuth instance URL (US: https://app.lumoauth.dev, EU: https://eu.app.lumoauth.dev). Defaults to <c>$LUMOAUTH_URL</c>, then <see cref="DefaultBaseUrl"/>.</summary>
     public string? BaseUrl { get; set; }
 
-    /// <summary>The organization slug, required for org-scoped endpoints (ABAC, agents, JIT, approvals, OAuth). Defaults to <c>$LUMOAUTH_ORG_ID</c>.</summary>
+    /// <summary>The organization slug, required for org-scoped endpoints (ABAC, agents, JIT, approvals, OAuth) unless <see cref="CustomDomain"/> is set. Defaults to <c>$LUMOAUTH_ORG_ID</c>.</summary>
     public string? OrgId { get; set; }
+
+    /// <summary>
+    /// The organization's own domain, as a host name (<c>auth.acme.com</c>) or an <c>https://</c>
+    /// origin. When it is set, every request goes to that domain, no path carries
+    /// <c>/orgs/{orgId}</c>, the OAuth and OpenID Connect issuer is the bare domain, and <see cref="BaseUrl"/> is not used.
+    /// <see cref="OrgId"/> is then not required. Defaults to <c>$LUMOAUTH_CUSTOM_DOMAIN</c>.
+    /// </summary>
+    public string? CustomDomain { get; set; }
 
     /// <summary>Authenticates with a tenant API key, sent as <c>X-API-Key</c>. The usual choice for backends. Defaults to <c>$LUMOAUTH_API_KEY</c>.</summary>
     public string? ApiKey { get; set; }
@@ -37,6 +47,16 @@ public sealed class LumoAuthOptions
 
     /// <summary>Resolves a bearer token per request. A provider that returns a token wins over the API key; the two are never sent together.</summary>
     public TokenProvider? TokenProvider { get; set; }
+
+    /// <summary>
+    /// The client ID of a confidential application of the organization. The Personal Agent Protocol
+    /// calls (<c>lumo.Poppy</c>) authenticate with it and <see cref="ClientSecret"/> over HTTP Basic;
+    /// the application's allowed scopes must include <c>poppy:verify</c>. No other call uses it.
+    /// </summary>
+    public string? ClientId { get; set; }
+
+    /// <summary>The client secret that belongs to <see cref="ClientId"/>.</summary>
+    public string? ClientSecret { get; set; }
 
     /// <summary>The per-request timeout. Default: 30 seconds.</summary>
     public TimeSpan? Timeout { get; set; }
@@ -67,9 +87,12 @@ public sealed class LumoAuthOptions
         {
             BaseUrl = BaseUrl,
             OrgId = OrgId,
+            CustomDomain = CustomDomain,
             ApiKey = ApiKey,
             AccessToken = AccessToken,
             TokenProvider = TokenProvider,
+            ClientId = ClientId,
+            ClientSecret = ClientSecret,
             Timeout = Timeout,
             HttpClient = HttpClient,
             SkipCertValidation = SkipCertValidation,
@@ -107,6 +130,9 @@ public sealed class LumoAuthOptions
             HttpClient,
             SkipCertValidation,
             DefaultHeaders,
-            UserAgent);
+            UserAgent)
+        {
+            CustomDomain = FirstNonBlank(CustomDomain, Env(EnvCustomDomain)),
+        };
     }
 }

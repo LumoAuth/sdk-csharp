@@ -33,6 +33,13 @@ public interface ITokenSource
 
     string? OrgId { get; }
 
+    /// <summary>
+    /// The organization's custom domain, or null. When it is set, requests go to that domain without
+    /// <c>/orgs/{orgId}</c> in the path. The default is null, so an existing implementation keeps
+    /// the platform form.
+    /// </summary>
+    string? CustomDomain => null;
+
     /// <summary>A valid access token, authenticating or refreshing as needed.</summary>
     ValueTask<string> GetAccessTokenAsync(CancellationToken cancellationToken = default);
 }

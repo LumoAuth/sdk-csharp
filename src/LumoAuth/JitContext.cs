@@ -69,6 +69,7 @@ public sealed class JitContext : IAsyncDisposable
         {
             BaseUrl = source.BaseUrl,
             OrgId = source.OrgId,
+            CustomDomain = source.CustomDomain,
             TokenProvider = BearerAsync,
             HttpClient = (source as LumoAgent)?.Client.Transport.HttpClient,
         });

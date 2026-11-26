@@ -71,15 +71,37 @@ public static class LumoAuthOpenIdConnectExtensions
         return builder.AddOpenIdConnect(scheme, "LumoAuth", _ => { });
     }
 
-    /// <summary>The organization's OpenID Connect issuer: <c>{BaseUrl}/orgs/{OrgId}/api/v1</c>.</summary>
+    /// <summary>
+    /// The organization's OpenID Connect issuer: <c>{BaseUrl}/orgs/{OrgId}/api/v1</c>, or the bare
+    /// custom domain when <see cref="LumoAuthOptions.CustomDomain"/> (or <c>LUMOAUTH_CUSTOM_DOMAIN</c>) is set.
+    /// </summary>
     public static string Issuer(LumoAuthOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (CustomDomainOf(options) is { } customDomain)
+        {
+            return customDomain;
+        }
         var baseUrl = (LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl), LumoAuthOptions.DefaultBaseUrl) ?? LumoAuthOptions.DefaultBaseUrl).TrimEnd('/');
         var orgId = LumoAuthOptions.FirstNonBlank(options.OrgId, LumoAuthOptions.Env(LumoAuthOptions.EnvOrgId))
                     ?? throw new Errors.LumoAuthConfigException("OrgId (or LUMOAUTH_ORG_ID) is required for OpenID Connect sign-in");
         return $"{baseUrl}/orgs/{Uri.EscapeDataString(orgId)}/api/v1";
     }
+
+    /// <summary>
+    /// The address of the organization's OpenID Connect discovery document:
+    /// <c>{issuer}/.well-known/openid-configuration</c> on the platform host,
+    /// <c>{customDomain}/api/v1/.well-known/openid-configuration</c> on a custom domain.
+    /// </summary>
+    public static string MetadataAddress(LumoAuthOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        const string Document = "/.well-known/openid-configuration";
+        return CustomDomainOf(options) is { } customDomain ? customDomain + "/api/v1" + Document : Issuer(options) + Document;
+    }
+
+    private static string? CustomDomainOf(LumoAuthOptions options)
+        => Internal.CustomDomain.Normalize(LumoAuthOptions.FirstNonBlank(options.CustomDomain, LumoAuthOptions.Env(LumoAuthOptions.EnvCustomDomain)));
 
     internal static void Configure(OpenIdConnectOptions options, LumoAuthOptions lumo, LumoAuthLoginOptions login)
     {
@@ -89,7 +111,7 @@ public static class LumoAuthOpenIdConnectExtensions
         }
         var issuer = Issuer(lumo);
         options.Authority = issuer;
-        options.MetadataAddress = issuer + "/.well-known/openid-configuration";
+        options.MetadataAddress = MetadataAddress(lumo);
         options.ClientId = login.ClientId;
         options.ClientSecret = string.IsNullOrWhiteSpace(login.ClientSecret) ? null : login.ClientSecret;
         options.ResponseType = OpenIdConnectResponseType.Code;

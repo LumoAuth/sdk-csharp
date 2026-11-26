@@ -18,7 +18,7 @@
 
 - **Authorization checks.** Role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC) decisions.
 - **Sign-in.** OAuth 2.1 and OpenID Connect for web apps, APIs and desktop apps.
-- **AI agents.** Agent identities with capabilities and budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens, MCP tool checks and AAuth request signing.
+- **AI agents.** Agent identities with capabilities and budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens, MCP tool checks and AAuth request signing. Your own API can also verify the requests that personal agents send it.
 
 Every call is `async` and accepts a `CancellationToken`. Requests and responses are records, JSON goes through `System.Text.Json`, and every failure is an exception that you can catch by type. The `LumoAuth.AspNetCore` package adds dependency injection, authentication schemes, authorization attributes and a health check.
 
@@ -41,6 +41,7 @@ Every call is `async` and accepts a `CancellationToken`. Requests and responses 
   - [Act on behalf of a user](#act-on-behalf-of-a-user)
   - [Get tokens for MCP servers](#get-tokens-for-mcp-servers)
   - [Authorize MCP tool calls](#authorize-mcp-tool-calls)
+  - [Verify requests from personal agents](#verify-requests-from-personal-agents)
   - [Give an agent a signing key (AAuth)](#give-an-agent-a-signing-key-aauth)
   - [Verify AAuth tokens on a resource server](#verify-aauth-tokens-on-a-resource-server)
   - [Call any other endpoint](#call-any-other-endpoint)
@@ -175,6 +176,52 @@ Every LumoAuth customer has an **organization**, identified by a short slug such
 
 The **base URL** is the LumoAuth region that hosts your organization. The default is `https://app.lumoauth.dev`. Organizations in the EU region use `https://eu.app.lumoauth.dev`.
 
+### Use a custom domain
+
+An organization can serve LumoAuth on its own domain, for example `https://auth.acme.com`. Set `CustomDomain` or `LUMOAUTH_CUSTOM_DOMAIN`, and the SDK sends every request to that domain:
+
+```csharp
+using LumoAuth;
+using LumoAuth.Models;
+
+using var lumo = new LumoAuthClient(new LumoAuthOptions
+{
+    CustomDomain = "auth.acme.com",
+    ApiKey = Environment.GetEnvironmentVariable("LUMOAUTH_API_KEY"),
+});
+
+bool canEdit = await lumo.Permissions.CheckAsync("document.edit", CheckOptions.ForUser(userId));
+// POST https://auth.acme.com/api/v1/authz/check
+
+string signIn = lumo.Auth.AuthorizationUrl(new AuthorizationUrlRequest(clientId, "https://app.acme.com/callback"));
+// https://auth.acme.com/api/v1/oauth/authorize?...
+
+Console.WriteLine(lumo.Issuer);   // https://auth.acme.com
+```
+
+On a custom domain these rules apply:
+
+- **The organization ID is not needed.** The domain already names the organization. If you set `OrgId` too, the SDK never puts it in a path.
+- **Paths have no `/orgs/...` segment.** `/orgs/acme-corp/api/v1/oauth/token` becomes `/api/v1/oauth/token`. A path without that segment, such as `/api/v1/authz/check`, stays the same.
+- **The issuer is the bare domain.** `lumo.Issuer` returns `https://auth.acme.com`. OAuth and OpenID Connect tokens from the domain carry that issuer. The OpenID Connect sign-in of `LumoAuth.AspNetCore` accepts exactly that issuer and not the platform form.
+- **The custom domain wins over the base URL.** The SDK does not use `BaseUrl` or `LUMOAUTH_URL` for any request.
+- **AAuth keeps its issuer.** AAuth requests go to the custom domain like every other request. The AAuth issuer is the exception: it keeps the platform form, such as `https://app.lumoauth.dev/orgs/acme-corp/api/v1`, and is never the bare domain. `AAuthClient.GetIssuerAsync()` reads it from the domain. See [Verify AAuth tokens on a resource server](#verify-aauth-tokens-on-a-resource-server).
+
+The value is a host name or an `https://` origin. The SDK normalizes it to `https://<host>[:port]` in lower case. Plain `http://` works only for `localhost`, `127.0.0.1` and `[::1]`. A value with a path, a query, a fragment or credentials throws `LumoAuthConfigException` when you create the client.
+
+`LumoAgentOptions` and `AAuthClientOptions` have the same option. In ASP.NET Core, set `LumoAuth:CustomDomain`. The bearer scheme, the OpenID Connect sign-in, the authorization checks, the health check and the routes for personal agents then all use the domain:
+
+```json
+{
+  "LumoAuth": {
+    "CustomDomain": "auth.acme.com",
+    "ApiKey": "lmk_..."
+  }
+}
+```
+
+The generated OpenAPI client (`LumoAuth.ApiClient`) is the exception. It builds every path with `/orgs/{orgId}`, and a custom domain answers 404 on those paths. Use it with the platform URL and the organization ID.
+
 ### Credentials
 
 LumoAuth accepts three kinds of credential. Each one is allowed on a different set of endpoints.
@@ -186,6 +233,8 @@ LumoAuth accepts three kinds of credential. Each one is allowed on a different s
 | **Agent credential** (client-credentials token or `agk_…` key) | `Authorization: Bearer`. `LumoAgent` fetches and refreshes the token for you. | The agent, approval and JIT routes, and the permission checks. The agent's capabilities determine what it may do. |
 
 The SDK never sends an API key and a bearer token on the same request. When both are configured, the bearer token wins. Calls to the token endpoint carry neither, because the OAuth grant authenticates in the request body.
+
+The Personal Agent Protocol calls (`lumo.Poppy`) use a fourth credential: the client ID and secret of a confidential application, sent with HTTP Basic. Set `ClientId` and `ClientSecret`. These calls carry neither the API key nor a bearer token. See [Verify requests from personal agents](#verify-requests-from-personal-agents).
 
 ### Scopes
 
@@ -227,10 +276,12 @@ using var lumo = new LumoAuthClient(new LumoAuthOptions
 | Option | What it does | Default |
 |---|---|---|
 | `BaseUrl` | The LumoAuth region URL. | `LUMOAUTH_URL`, then `https://app.lumoauth.dev` |
-| `OrgId` | The organization slug. | `LUMOAUTH_ORG_ID` |
+| `OrgId` | The organization slug. Not needed with `CustomDomain`. | `LUMOAUTH_ORG_ID` |
+| `CustomDomain` | The organization's own domain, such as `auth.acme.com`. When it is set, every request goes there, no path has an `/orgs/...` segment, and `BaseUrl` is not used. See [Use a custom domain](#use-a-custom-domain). | `LUMOAUTH_CUSTOM_DOMAIN` |
 | `ApiKey` | An organization API key, sent as `X-API-Key`. | `LUMOAUTH_API_KEY` |
 | `AccessToken` | A fixed bearer token, for example a user's token for the length of one request. | none |
 | `TokenProvider` | A delegate (`ct => ...`) that returns a bearer token for each request. A non-empty token wins over the API key. | none |
+| `ClientId`, `ClientSecret` | The client ID and secret of a confidential application. Only the `lumo.Poppy` calls use them. The application's allowed scopes must include `poppy:verify`. | none |
 | `Timeout` | The timeout for each request. | 30 seconds |
 | `HttpClient` | Your own `HttpClient`, for proxies, custom TLS, resilience handlers or instrumentation. The SDK never disposes it. | an internal client with pooled connections |
 | `DefaultHeaders` | Headers that are added to every request, such as a trace header. | none |
@@ -238,7 +289,7 @@ using var lumo = new LumoAuthClient(new LumoAuthOptions
 | `SkipCertValidation` | Trusts any TLS certificate. Use it for local development only. | `false` |
 | `CredentialOptional` | Lets you build a client without a credential, when you only call endpoints that need none. | `false` |
 
-The constructor throws `LumoAuthConfigException` when no credential is configured and `CredentialOptional` is false. Two shortcuts cover the common cases: `LumoAuthClient.FromEnvironment()` and `new LumoAuthClient(apiKey, orgId)`.
+The constructor throws `LumoAuthConfigException` when no credential is configured and `CredentialOptional` is false. A `ClientId` with a `ClientSecret` counts as a credential. Two shortcuts cover the common cases: `LumoAuthClient.FromEnvironment()` and `new LumoAuthClient(apiKey, orgId)`.
 
 A `LumoAuthClient` is immutable and safe to share between threads. Build one for each credential and register it as a singleton. `lumo.WithAccessToken(token)` returns a client that has the same connection settings and the given user token.
 
@@ -247,7 +298,7 @@ A `LumoAuthClient` is immutable and safe to share between threads. Build one for
 | Option | What it does | Default |
 |---|---|---|
 | `ClientId`, `ClientSecret` | The agent's OAuth client credentials. Both are required. | `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET` |
-| `OrgId`, `BaseUrl` | The same as for `LumoAuthClient`. | `LUMOAUTH_ORG_ID`, `LUMOAUTH_URL` |
+| `OrgId`, `BaseUrl`, `CustomDomain` | The same as for `LumoAuthClient`. | `LUMOAUTH_ORG_ID`, `LUMOAUTH_URL`, `LUMOAUTH_CUSTOM_DOMAIN` |
 | `Scopes` | The scopes to request in the client-credentials grant. Leave it empty to get the agent's registered defaults. | empty |
 | `RedirectUri` | The callback URL that `DelegationChain` uses for user consent. | none |
 | `Timeout`, `HttpClient`, `SkipCertValidation`, `UserAgent` | The same as for `LumoAuthClient`. | |
@@ -257,12 +308,15 @@ A `LumoAuthClient` is immutable and safe to share between threads. Build one for
 | Variable | ASP.NET Core configuration key | Meaning | Default |
 |---|---|---|---|
 | `LUMOAUTH_URL` | `LumoAuth:BaseUrl` | LumoAuth region URL | `https://app.lumoauth.dev` |
-| `LUMOAUTH_ORG_ID` | `LumoAuth:OrgId` | Organization slug | required for calls under `/orgs/{orgId}` |
+| `LUMOAUTH_ORG_ID` | `LumoAuth:OrgId` | Organization slug | required for calls under `/orgs/{orgId}`, unless a custom domain is set |
+| `LUMOAUTH_CUSTOM_DOMAIN` | `LumoAuth:CustomDomain` | The organization's custom domain. It wins over `LUMOAUTH_URL`. | none |
 | `LUMOAUTH_API_KEY` | `LumoAuth:ApiKey` | Organization API key | none |
 | `AGENT_CLIENT_ID` | `LumoAuth:Agent:ClientId` | Agent OAuth client ID | required for `LumoAgent` |
 | `AGENT_CLIENT_SECRET` | `LumoAuth:Agent:ClientSecret` | Agent OAuth client secret | required for `LumoAgent` |
 
 Every LumoAuth SDK reads the same variables, so one `.env` file can serve services that are written in different languages.
+
+`ClientId`, `ClientSecret` and the public origin for personal agents have no `LUMOAUTH_*` variable. Set them in code, or in ASP.NET Core configuration under `LumoAuth:ClientId`, `LumoAuth:ClientSecret` and `LumoAuth:Poppy:PublicOrigin`.
 
 ## Guides
 
@@ -446,6 +500,12 @@ await lumo.Auth.RevokeAsync(new RevokeRequest(token) { ClientId = clientId, Clie
     "AAuth": {
       "AgentIdentifier": "https://my-agent.example.com",
       "PrivateKeyPem": "-----BEGIN PRIVATE KEY-----\n..."
+    },
+
+    "ClientId": "lumo_def456",
+    "ClientSecret": "...",
+    "Poppy": {
+      "PublicOrigin": "https://shop.example.com"
     }
   }
 }
@@ -455,9 +515,11 @@ await lumo.Auth.RevokeAsync(new RevokeRequest(token) { ClientId = clientId, Clie
 builder.Services.AddLumoAuth(builder.Configuration);
 ```
 
-The extension methods are in three namespaces. `AddLumoAuth` and `LumoAuthDefaults` are in `LumoAuth.AspNetCore`. The authentication methods are in `LumoAuth.AspNetCore.Authentication`, and the authorization attributes and `ILumoAuthorization` are in `LumoAuth.AspNetCore.Authorization`.
+The extension methods are in four namespaces. `AddLumoAuth` and `LumoAuthDefaults` are in `LumoAuth.AspNetCore`. The authentication methods are in `LumoAuth.AspNetCore.Authentication`, and the authorization attributes and `ILumoAuthorization` are in `LumoAuth.AspNetCore.Authorization`. The helpers for personal agents are in `LumoAuth.AspNetCore.Poppy`.
 
-Every setting falls back to the matching environment variable. You can also configure in code: `AddLumoAuth(o => { ... }).AddAgent(o => { ... })`.
+`BaseUrl`, `OrgId`, `ApiKey` and the agent credentials fall back to the matching environment variable. You can also configure in code: `AddLumoAuth(o => { ... }).AddAgent(o => { ... })`.
+
+`ClientId`, `ClientSecret` and the `Poppy` section are only for routes that personal agents call. See [Verify requests from personal agents](#verify-requests-from-personal-agents).
 
 | What you get | Registered by | When |
 |---|---|---|
@@ -469,6 +531,7 @@ Every setting falls back to the matching environment variable. You can also conf
 | Bearer tokens turned into a `ClaimsPrincipal` | `AddAuthentication().AddLumoAuthBearer()` | when you add it |
 | OpenID Connect sign-in with a cookie session | `AddLumoAuthWebAppAuthentication()` | when you add it and set `LumoAuth:Login:ClientId` |
 | A `lumoauth` health check entry | `AddHealthChecks().AddLumoAuth()` | when you add it |
+| `[RequirePoppySession]` and `.RequirePoppySession()` for routes that personal agents call | `app.UsePoppySessions()` | when you add it and set `LumoAuth:Poppy:PublicOrigin` |
 
 The SDK sends its requests through the named `HttpClient` called `LumoAuth`. To add retries and circuit breaking, configure that client: `services.AddHttpClient(LumoAuthDefaults.HttpClientName).AddStandardResilienceHandler()`.
 
@@ -772,6 +835,168 @@ On both calls, a deny comes back as a result with `Allowed` set to false. It doe
 
 The SDK checks the arguments before it sends a request. The subject type must be `user` or `agent`. The server ID and the tool must not be empty, and must not contain `/`, `:`, `#` or `*`. A tool name has at most 80 characters. A bad argument throws `LumoAuthValidationException`.
 
+### Verify requests from personal agents
+
+A personal agent acts for one user. It calls your API with the `Poppy-Session` header of the [Personal Agent Protocol](https://personalagentprotocol.org). `lumo.Poppy` asks LumoAuth to verify that header. LumoAuth answers which personal agent, user and Session the request is from, and whose account its access token is for.
+
+These calls authenticate as one of your organization's confidential applications. Set the client ID and secret of that application in `ClientId` and `ClientSecret`. The application's allowed scopes must include **`poppy:verify`**. Add the scope under **Applications** in the LumoAuth portal. An application without the scope gets a 403.
+
+#### Protect routes in ASP.NET Core
+
+`LumoAuth.AspNetCore` verifies each request before your handler runs. Configure the application's credentials and the address that personal agents call:
+
+```json
+{
+  "LumoAuth": {
+    "OrgId": "acme-corp",
+    "ClientId": "lumo_def456",
+    "ClientSecret": "...",
+    "Poppy": { "PublicOrigin": "https://shop.example.com" }
+  }
+}
+```
+
+```csharp
+using LumoAuth.AspNetCore;
+using LumoAuth.AspNetCore.Poppy;
+using LumoAuth.Models;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddLumoAuth(builder.Configuration);
+
+var app = builder.Build();
+app.UsePoppySessions();
+
+// Any verified personal agent may read the catalog, signed in or not.
+app.MapGet("/api/catalog", (HttpContext http) =>
+{
+    PoppyVerification who = http.GetPoppyVerification()!;
+    return Results.Ok(new { agent = who.ClientId, session = who.Session!.Id });
+}).RequirePoppySession();
+
+// The request must carry an access token that has the orders:read scope.
+app.MapGet("/api/orders", (HttpContext http) =>
+{
+    PoppyVerification who = http.GetPoppyVerification()!;
+    return Results.Ok(new { account = who.Account!.Sub, scopes = who.Account.Scopes });
+}).RequirePoppySession("orders:read");
+
+app.Run();
+```
+
+Controllers use the attribute. An attribute on an action replaces the attribute on its controller:
+
+```csharp
+[ApiController]
+[Route("api/orders")]
+[RequirePoppySession("orders:read")]
+public sealed class OrdersController : ControllerBase
+{
+    [HttpGet]
+    public IActionResult List() => Ok(new { account = HttpContext.GetPoppyVerification()!.Account!.Sub });
+
+    [HttpPost("{id}/return")]
+    [RequirePoppySession("orders:read", "orders:write", AllowReplay = true)]
+    public IActionResult Return(string id) => Accepted();
+}
+```
+
+`UsePoppySessions()` does this for each request to a marked route:
+
+- **It builds the URL from configuration.** The URL is `PublicOrigin` followed by the path of the request as the client sent it. The helper never reads the `Host` or `X-Forwarded-*` headers. `PublicOrigin` may carry a base path, such as `https://example.com/shop`.
+- **It sends LumoAuth only what the protocol needs.** That is the method, the URL and five headers: `Poppy-Session`, `Poppy-Version`, `Poppy-Extensions`, `Authorization` and `DPoP`. It does not read the request body.
+- **A verified request reaches your handler.** Read the result with `HttpContext.GetPoppyVerification()`.
+- **A refusal is relayed unchanged.** The personal agent gets the status, the headers and the body that LumoAuth returned. Your handler does not run.
+- **An SDK error is never relayed.** LumoAuth may be unreachable, or it may answer 401, 403, 404 or 429 about your own application. The helper does not catch the exception, so ASP.NET Core answers the personal agent with a 500. In the Development environment, the developer exception page shows the exception, as it does for every exception.
+
+A missing `PublicOrigin`, client ID or client secret stops the application when it starts. If you call `UseRouting()` yourself, call `UsePoppySessions()` after it. A request to a marked route fails with a 500 when `UsePoppySessions()` did not run for it.
+
+`RequirePoppySession` also takes a `PoppyVerifyOptions`, for a service that takes only tokens issued for it:
+
+```csharp
+app.MapPost("/mcp", HandleMcp).RequirePoppySession(new PoppyVerifyOptions
+{
+    RequiredScope = "orders:read",
+    Resource = "https://mcp.shop.example.com/mcp",
+});
+```
+
+A Session JWT is good for one verification, so verify each request once. Set `AllowReplay` on a route only when your service checks the same request in several places.
+
+#### Use the result
+
+| Member | Meaning |
+|---|---|
+| `ClientId`, `ClientName` | The personal agent. LumoAuth checked the `ClientId`. The name is the agent's own claim. |
+| `UserId` | The agent's name for its user at your company. It is not an account. |
+| `Session.Id` | LumoAuth's ID of the Session. Store your own Session state under it, such as a cart. `Session.IsNew` is true when this request started the Session. |
+| `SignedIn`, `Account` | Whether the request carried a valid access token, and whose it is. `Account` is null for a signed-out request. |
+| `Account.Sub`, `Account.Scopes` | The ID of the user in your LumoAuth organization, and the scopes of the access token. |
+
+Use `Account.Sub` to find account data. Never use `UserId` for that, because the personal agent chose that value. Do not cache a result, and never log the headers that you forwarded.
+
+#### Verify a request without the helper
+
+Outside ASP.NET Core, call `VerifyRequestAsync` yourself. You can pass every header of the incoming request. The SDK sends only the five protocol headers to LumoAuth:
+
+```csharp
+using var lumo = new LumoAuthClient(new LumoAuthOptions
+{
+    OrgId = "acme-corp",
+    ClientId = Environment.GetEnvironmentVariable("SHOP_API_CLIENT_ID"),
+    ClientSecret = Environment.GetEnvironmentVariable("SHOP_API_CLIENT_SECRET"),
+});
+
+// publicOrigin comes from your configuration, for example "https://shop.example.com".
+// rawTarget is the request target as the client sent it, for example "/api/orders?page=2".
+PoppyVerification who = await lumo.Poppy.VerifyRequestAsync(
+    publicOrigin, method, rawTarget, headers,
+    new PoppyVerifyOptions { RequiredScope = "orders:read" });
+
+if (!who.Active)
+{
+    // Answer the personal agent with who.Response, unchanged:
+    // who.Response.Status, every entry of who.Response.Headers, and who.Response.Body.
+    // A body goes out as JSON with Content-Type: application/json. A null body means no body.
+    return;
+}
+// Verified: who.ClientId, who.UserId, who.Session.Id and who.Account.
+```
+
+When you already hold the full public URL, pass a `PoppyRequest` instead: `VerifyRequestAsync(new PoppyRequest(method, url, headers), options)`. `PoppyResource.BuildVerifyBody(publicOrigin, method, rawTarget, headers, options)` returns the JSON body without sending it.
+
+In an ASP.NET Core handler, one line relays a refusal:
+
+```csharp
+if (!who.Active)
+{
+    await HttpContext.Response.WritePoppyRefusalAsync(who);
+    return;
+}
+```
+
+A refusal does not throw. These cases throw:
+
+- A status other than 200 throws the usual exception: `LumoAuthAuthenticationException` (401), `LumoAuthPermissionDeniedException` (403, for example a missing `poppy:verify` scope), `LumoAuthNotFoundException` (404) or `LumoAuthRateLimitException` (429, with `RetryAfter`). The error is about your own application. Do not relay it to the personal agent. Answer with a 500 instead.
+- A 200 answer that is neither a verified result nor a well-formed refusal throws `LumoAuthValidationException`. The SDK never returns such an answer as verified.
+- A missing `ClientId` or `ClientSecret` throws `LumoAuthConfigException` before any request is sent.
+
+#### Look up and end a Session
+
+Sometimes you must check a Session when the personal agent sent no request. An example is a website that joined a browser to a Session:
+
+```csharp
+PoppySessionStatus status = await lumo.Poppy.GetSessionStatusAsync(who.ClientId!, who.Session!.Sid);
+// status.Status is "active", "ended" or "unknown". status.IsActive, status.SignedIn and status.Account say the rest.
+
+bool ended = await lumo.Poppy.EndSessionAsync(who.ClientId!, who.Session.Sid);
+// false when the Session had ended before. An unknown Session throws LumoAuthNotFoundException.
+```
+
+Ending a Session does not sign the user out. Later requests with the same Session ID are refused with `session_ended`, and the personal agent starts a new Session.
+
+The documentation describes every check, every refusal and the rules for a joined browser. See [Session verification](https://docs.lumoauth.dev/agents/personal-agent-protocol-verify).
+
 ### Give an agent a signing key (AAuth)
 
 AAuth gives an agent a key pair instead of a shared secret. The agent signs every request with RFC 9421 HTTP message signatures. Its tokens are bound to the key, which is called proof of possession. Anyone can find the agent's public key from its identifier.
@@ -810,6 +1035,7 @@ The client offers these calls:
 | `ExchangeTokenAsync` | Exchanges an auth token for another resource. |
 | `RefreshAsync` | Gets a new auth token with a refresh token and a fresh resource token. |
 | `RevokeAsync` | Revokes an auth token or a refresh token. |
+| `GetIssuerAsync` | Returns the AAuth issuer: the `iss` of AAuth tokens and the audience of the agent token. |
 | `DiscoverIssuerAsync`, `DiscoverAgentsAsync`, `DiscoverResourceAsync` | Read the metadata documents. |
 | `JwksAsync` | Reads the issuer's signing keys. |
 
@@ -845,6 +1071,15 @@ app.MapPost("/v1/items", async (HttpRequest request, JwksCache keys) =>
 });
 ```
 
+On a [custom domain](#use-a-custom-domain), the AAuth issuer still has the platform form. AAuth tokens carry it as `iss`, and the agent addresses it as the audience. Do not write the custom domain as the issuer. Read the issuer from the domain once instead:
+
+```csharp
+string issuer = await AAuthVerifier.DiscoverIssuerAsync("auth.acme.com");   // https://app.lumoauth.dev/orgs/acme-corp/api/v1
+var keys = new JwksCache(issuer);
+```
+
+An `AAuthClient` with `CustomDomain` does the same in `GetIssuerAsync()` and keeps the answer. Its `Issuer` property throws `LumoAuthConfigException` on a custom domain until `GetIssuerAsync()` has run, unless you set `AAuthClientOptions.Issuer`.
+
 ### Call any other endpoint
 
 The namespaces cover the common calls. For any other endpoint, use the request methods. They use the same credential, base URL and error mapping.
@@ -855,7 +1090,9 @@ Invite? invite = await lumo.RequestAsync<Invite>("POST", lumo.OrgPath("/admin/in
 using HttpResponseMessage raw = await lumo.RequestRawAsync("GET", lumo.OrgPath("/export"));
 ```
 
-`OrgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. `ApiClientConfigAsync()` returns the base path, the credential header and the `HttpClient`, so that a client generated from the OpenAPI document can use the same settings.
+`OrgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. On a [custom domain](#use-a-custom-domain) it returns `/api/v1/x`, so build paths with it. If you write a path yourself, give it without the `/orgs/...` segment there. The SDK removes that segment from a path only when it names the client's own `OrgId`.
+
+`ApiClientConfigAsync()` returns the base path, the credential header and the `HttpClient`, so that a client generated from the OpenAPI document can use the same settings. The generated client does not work on a custom domain, because it builds every path with `/orgs/{orgId}`.
 
 ## Errors
 
@@ -960,6 +1197,29 @@ The tables list each method, what it does and the credential or scope that it ne
 | `Mcp.TokenAsync`, `TokenDetailedAsync` | Gets a token for one MCP server, which is named by its https URL. The token works only at that server. | Agent |
 | `Mcp.AuthorizeToolAsync` | Asks whether a user or agent may run one tool on a registered MCP server. A deny returns `Allowed` false and does not throw. | The MCP server's own client-credentials token with `mcp:authorize` |
 
+### `lumo.Poppy`
+
+Every call authenticates with `ClientId` and `ClientSecret` over HTTP Basic. The application needs the `poppy:verify` scope.
+
+| Method | What it does |
+|---|---|
+| `VerifyRequestAsync(PoppyRequest, PoppyVerifyOptions?)` | Verifies a request that a personal agent sent to your API. It returns a `PoppyVerification`: verified (`Active` true), or a refusal with the `Response` to relay. A refusal does not throw. |
+| `VerifyRequestAsync(publicOrigin, method, target, headers, PoppyVerifyOptions?)` | The same, with the URL built from your public origin and the raw request target. |
+| `GetSessionStatusAsync(personalAgent, sid)` | Returns a `PoppySessionStatus`: `Status` (`active`, `ended` or `unknown`), `UserId`, `AgentId`, `Account`, `SignedIn` and `LastSeenAt`. |
+| `EndSessionAsync(personalAgent, sid)` | Ends a Session. It returns false when the Session had ended before. An unknown Session throws `LumoAuthNotFoundException`. |
+| `PoppyResource.BuildVerifyBody(publicOrigin, method, target, headers, PoppyVerifyOptions?)` | A static function that builds the JSON body of a verification call. It sends nothing. |
+
+In `LumoAuth.AspNetCore.Poppy`:
+
+| Member | What it does |
+|---|---|
+| `app.UsePoppySessions()` | Verifies the requests to marked routes and relays a refusal. An SDK error becomes a 500. |
+| `[RequirePoppySession("scope", …)]` | Marks a controller or an action. `Resource` and `AllowReplay` are optional. |
+| `.RequirePoppySession("scope", …)`, `.RequirePoppySession(PoppyVerifyOptions)` | Marks a minimal API endpoint or a route group. |
+| `HttpContext.GetPoppyVerification()` | Returns the `PoppyVerification` of the current request, or null on a route that is not marked. |
+| `HttpResponse.WritePoppyRefusalAsync(refusal)` | Relays a refusal unchanged. |
+| `LumoAuthPoppyOptions.PublicOrigin` | The address that personal agents call (`LumoAuth:Poppy:PublicOrigin`). `.AddPoppySessions(o => …)` sets it in code. |
+
 ### Other entry points
 
 | Type | Namespace | What it does |
@@ -991,12 +1251,16 @@ The tables list each method, what it does and the credential or scope that it ne
 | `LumoAuthValidationException` "invalid MCP server ID" from `Mcp.TokenAsync` | The server ID is not an absolute http(s) URL. | Pass the MCP server's https URL, for example `https://mcp.example.com/mcp`. |
 | `LumoAuthValidationException` "invalid MCP server ID" from `Mcp.AuthorizeToolAsync` | You passed the server's URL. The per-tool check needs the registered server ID. | Pass the ID, for example `mcp_0123456789abcdef01234567`. |
 | A 403 with `insufficient_scope` or `forbidden` from `Mcp.AuthorizeToolAsync` | The token lacks `mcp:authorize`, or its client is not a tool authorizer of this MCP server. | Request `mcp:authorize`, and add the client to the server's tool authorizers. |
+| A 403 with `insufficient_scope` from a `lumo.Poppy` call | The application lacks the `poppy:verify` scope. | Add `poppy:verify` to the application's allowed scopes under **Applications**. |
+| A 401 with `invalid_client` from a `lumo.Poppy` call | The client ID or secret is wrong, or the application is not a confidential application of this organization. | Set `ClientId` and `ClientSecret` to a confidential application of the organization in `OrgId`. |
+| Every request of a personal agent is refused with `invalid_session`, and the description names the URL (`htu`) | The URL that you sent differs from the address that the personal agent called. | Set `LumoAuth:Poppy:PublicOrigin` to the public address, with the base path if a proxy removes one. |
 | `LumoAuthRateLimitException` | Too many requests. | Wait for `RetryAfter`, then retry. |
 | `LumoAuthConfigException` at construction | No credential, no agent client ID or secret, or no `OrgId` for a call under `/orgs/{orgId}`. | Set the options or the environment variables in [Configuration](#configuration). |
+| Every call answers 404 and your organization has its own domain | The domain is set as `BaseUrl`, so the SDK still sends paths with `/orgs/{orgId}`. A custom domain does not serve those paths. | Set `CustomDomain` (or `LUMOAUTH_CUSTOM_DOMAIN`) to the domain. |
 
 ## Versioning and compatibility
 
-The SDK version is set once in `Directory.Build.props` (`LumoAuthVersion`) and both packages share it. The current version is 1.0.0. It needs LumoAuth server API 1.0.0 or newer. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+The SDK version is set once in `Directory.Build.props` (`LumoAuthVersion`) and both packages share it. The latest version is on [NuGet](https://www.nuget.org/packages/LumoAuth), and `dotnet add package LumoAuth` installs it. The SDK needs LumoAuth server API 1.0.0 or newer. Changes are listed in [CHANGELOG.md](CHANGELOG.md), and the [`release-notes`](release-notes) folder describes each release.
 
 The SDK follows the shared [`sdk-contract`](../sdk-contract). It defines the routes, error codes, environment variables and signing test vectors that every LumoAuth SDK uses. `Routes.cs` is generated from the contract, and CI checks that it is current. The other SDKs are [JS/TS](../sdk-js), [Python](../sdk-python), [Go](../sdk-go), [PHP](../sdk-php) and [Java](../sdk-java).
 

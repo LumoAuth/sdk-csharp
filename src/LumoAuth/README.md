@@ -49,18 +49,21 @@ ApprovalResult ok = await agent.Approvals.RequireAsync(new ApprovalRequest
 | Environment variable | Option | Meaning | Default |
 |---|---|---|---|
 | `LUMOAUTH_URL` | `BaseUrl` | LumoAuth region URL. The EU region is `https://eu.app.lumoauth.dev`. | `https://app.lumoauth.dev` |
-| `LUMOAUTH_ORG_ID` | `OrgId` | Your organization's slug | none |
+| `LUMOAUTH_ORG_ID` | `OrgId` | Your organization's slug. Not needed with a custom domain. | none |
+| `LUMOAUTH_CUSTOM_DOMAIN` | `CustomDomain` | Your organization's own domain, such as `auth.acme.com`. Requests then go to that domain without `/orgs/...` in the path, the OAuth and OpenID Connect issuer is the bare domain, and `BaseUrl` is not used. | none |
 | `LUMOAUTH_API_KEY` | `ApiKey` | Organization API key, sent as `X-API-Key` | none |
 | `AGENT_CLIENT_ID` | `LumoAgentOptions.ClientId` | Agent OAuth client ID | none |
 | `AGENT_CLIENT_SECRET` | `LumoAgentOptions.ClientSecret` | Agent OAuth client secret | none |
 
 A user access token goes in `AccessToken` or `TokenProvider`, or you can call `lumo.WithAccessToken(token)`. Organization API keys work only on the admin API, client registration and the permission and Zanzibar checks. The ABAC routes need a user access token. Some calls also need an OAuth scope on that token, for example `authz:read` to list permissions or `abac:read` for ABAC.
 
+`lumo.Poppy` verifies the requests that personal agents send to your own API (Personal Agent Protocol). Its calls authenticate with `ClientId` and `ClientSecret`, the credentials of a confidential application whose allowed scopes include `poppy:verify`. They send neither the API key nor a bearer token.
+
 ## Main types
 
 | Type | Namespace | What it does |
 |---|---|---|
-| `LumoAuthClient` | `LumoAuth` | The client. Its namespaces are `Permissions`, `Zanzibar`, `Abac`, `Auth`, `Agents`, `Approvals`, `Jit`, `Delegation` and `Mcp`. |
+| `LumoAuthClient` | `LumoAuth` | The client. Its namespaces are `Permissions`, `Zanzibar`, `Abac`, `Auth`, `Agents`, `Approvals`, `Jit`, `Delegation`, `Mcp` and `Poppy`. |
 | `LumoAgent` | `LumoAuth` | An agent client that manages its own token. |
 | `JitContext` | `LumoAuth` | Runs one JIT task and revokes its tokens when disposed. |
 | `DelegationChain` | `LumoAuth` | Lets an agent act on behalf of a user. |

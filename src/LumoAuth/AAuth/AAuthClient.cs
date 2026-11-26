@@ -31,6 +31,8 @@ public sealed class AAuthClient : IDisposable
     private readonly AAuthPrivateKey _privateKey;
     private readonly HttpTransport _http;
     private readonly string? _orgId;
+    private readonly string? _configuredIssuer;
+    private volatile string? _discoveredIssuer;
 
     public AAuthClient(AAuthClientOptions options)
     {
@@ -48,7 +50,11 @@ public sealed class AAuthClient : IDisposable
         Kid = string.IsNullOrWhiteSpace(options.Kid) ? AAuthKeys.DefaultKid : options.Kid;
         var baseUrl = LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl), LumoAuthOptions.DefaultBaseUrl);
         _orgId = LumoAuthOptions.FirstNonBlank(options.OrgId, LumoAuthOptions.Env(LumoAuthOptions.EnvOrgId));
-        _http = new HttpTransport(new HttpTransport.Config(baseUrl, _orgId, null, null, options.Timeout, options.HttpClient, options.SkipCertValidation, null, null));
+        _http = new HttpTransport(new HttpTransport.Config(baseUrl, _orgId, null, null, options.Timeout, options.HttpClient, options.SkipCertValidation, null, null)
+        {
+            CustomDomain = LumoAuthOptions.FirstNonBlank(options.CustomDomain, LumoAuthOptions.Env(LumoAuthOptions.EnvCustomDomain)),
+        });
+        _configuredIssuer = LumoAuthOptions.FirstNonBlank(options.Issuer)?.Trim();
     }
 
     public string AgentIdentifier { get; }
@@ -59,8 +65,54 @@ public sealed class AAuthClient : IDisposable
 
     public string? OrgId => _orgId;
 
-    /// <summary>The organization's AAuth issuer URL: <c>{baseUrl}/orgs/{orgId}/api/v1</c>, the <c>iss</c> of issued tokens.</summary>
-    public string Issuer => _http.BaseUrl + _http.OrgPath("");
+    /// <summary>The organization's custom domain as <c>https://host[:port]</c>, or null when none is set.</summary>
+    public string? CustomDomain => _http.CustomDomain;
+
+    /// <summary>
+    /// The organization's AAuth issuer URL: <c>{baseUrl}/orgs/{orgId}/api/v1</c>, the <c>iss</c> of
+    /// issued tokens and the audience that the agent addresses.
+    /// <para>The AAuth issuer keeps this platform form on a custom domain: it is never the bare
+    /// domain. A client with a custom domain therefore knows it only from
+    /// <see cref="AAuthClientOptions.Issuer"/> or after <see cref="GetIssuerAsync"/> has read it.
+    /// Prefer <see cref="GetIssuerAsync"/>, which works in every configuration.</para>
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">
+    /// no org ID is configured on the platform host, or the client has a custom domain and the
+    /// issuer was neither configured nor read yet
+    /// </exception>
+    public string Issuer
+    {
+        get
+        {
+            if (_configuredIssuer is not null)
+            {
+                return _configuredIssuer;
+            }
+            if (_http.CustomDomain is null)
+            {
+                return _http.Issuer;
+            }
+            return _discoveredIssuer ?? throw new LumoAuthConfigException(
+                "on a custom domain the AAuth issuer comes from the issuer metadata document: call GetIssuerAsync(), or set Issuer in the options");
+        }
+    }
+
+    /// <summary>
+    /// The organization's AAuth issuer, in every configuration. It is the configured
+    /// <see cref="AAuthClientOptions.Issuer"/> when there is one, and
+    /// <c>{baseUrl}/orgs/{orgId}/api/v1</c> without a custom domain. With a custom domain the client
+    /// reads the <c>issuer</c> member of the issuer metadata document from the domain, once, and
+    /// keeps it. It never derives the AAuth issuer from the custom domain or from a default base URL.
+    /// </summary>
+    /// <exception cref="LumoAuthValidationException">the issuer metadata document names no issuer</exception>
+    public async ValueTask<string> GetIssuerAsync(CancellationToken cancellationToken = default)
+    {
+        if (_configuredIssuer is not null || _http.CustomDomain is null)
+        {
+            return Issuer;
+        }
+        return _discoveredIssuer ??= await AAuthVerifier.DiscoverIssuerAsync(_http, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>The agent's public key as a JWK, tagged with its kid and use "sig".</summary>
     public Jwk PublicJwk => _privateKey.PublicKey.ToJwk() with { Use = "sig", Kid = Kid };
@@ -298,7 +350,7 @@ public sealed class AAuthClient : IDisposable
 
     private string RouteUrl(string routeName)
     {
-        if (_orgId is null)
+        if (_orgId is null && _http.CustomDomain is null)
         {
             throw new LumoAuthConfigException("an org ID is required for AAuth operations - set OrgId or LUMOAUTH_ORG_ID");
         }

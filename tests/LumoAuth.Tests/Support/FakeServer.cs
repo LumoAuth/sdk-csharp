@@ -34,6 +34,9 @@ public sealed class FakeServer : HttpMessageHandler
 
     public sealed record Recorded(string Method, string Path, string Query, IReadOnlyDictionary<string, string> Headers, string Body)
     {
+        /// <summary>The address that the request went to, without the query: scheme, host, port and path.</summary>
+        public string Url { get; init; } = "";
+
         public JsonElement Json() => global::LumoAuth.Internal.Json.Parse(Encoding.UTF8.GetBytes(Body), "request body");
 
         public string? Header(string name) => Headers.TryGetValue(name, out var value) ? value : null;
@@ -170,7 +173,7 @@ public sealed class FakeServer : HttpMessageHandler
         }
         var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
         var uri = request.RequestUri!;
-        var recorded = new Recorded(request.Method.Method, uri.AbsolutePath, uri.Query.TrimStart('?'), headers, body);
+        var recorded = new Recorded(request.Method.Method, uri.AbsolutePath, uri.Query.TrimStart('?'), headers, body) { Url = uri.GetLeftPart(UriPartial.Path) };
         Reply reply;
         lock (_lock)
         {

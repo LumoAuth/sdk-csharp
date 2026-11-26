@@ -149,6 +149,16 @@ public static class Routes
     /// <summary>GET /api/v1/authz/permissions</summary>
     public const string PermissionsList = "permissions.list";
 
+    // ── poppy: Personal Agent Protocol (Poppy 1.0): an organization's own API asks LumoAuth to verify the Poppy-Session header of a request that a personal agent sent it, and looks up or ends Sessions. Called with the credentials of a confidential application whose allowed scopes include poppy:verify, never with a user or agent token
+    /// <summary>POST /orgs/{orgId}/api/v1/poppy/sessions/end</summary>
+    public const string PoppyEndSession = "poppy.endSession";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/poppy/sessions/status</summary>
+    public const string PoppyGetSessionStatus = "poppy.getSessionStatus";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/poppy/sessions/verify</summary>
+    public const string PoppyVerifyRequest = "poppy.verifyRequest";
+
     // ── webauth: Sign-in helpers for applications that render their own sign-in form
     /// <summary>POST /orgs/{orgId}/api/v1/oauth/check-email</summary>
     public const string WebCheckEmail = "web.checkEmail";
@@ -205,6 +215,9 @@ public static class Routes
         ["permissions.checkAny"] = new Route("POST", "/api/v1/authz/check-any"),
         ["permissions.checkBulk"] = new Route("POST", "/api/v1/authz/check-bulk"),
         ["permissions.list"] = new Route("GET", "/api/v1/authz/permissions"),
+        ["poppy.endSession"] = new Route("POST", "/orgs/{orgId}/api/v1/poppy/sessions/end"),
+        ["poppy.getSessionStatus"] = new Route("POST", "/orgs/{orgId}/api/v1/poppy/sessions/status"),
+        ["poppy.verifyRequest"] = new Route("POST", "/orgs/{orgId}/api/v1/poppy/sessions/verify"),
         ["web.checkEmail"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/check-email"),
         ["web.magicLink"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/magic-link"),
         ["zanzibar.check"] = new Route("POST", "/api/v1/authz/zanzibar/check"),

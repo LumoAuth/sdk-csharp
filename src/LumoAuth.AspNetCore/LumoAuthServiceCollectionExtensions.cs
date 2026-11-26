@@ -24,14 +24,17 @@ namespace LumoAuth.AspNetCore;
 /// identifier and key are configured, the scoped <see cref="ILumoAuthorization"/> service, and the
 /// authorization policies behind <see cref="RequirePermissionAttribute"/>, <see cref="RequireRelationAttribute"/>
 /// and <see cref="RequireAbacAttribute"/>. Nothing here touches the authentication pipeline; add
-/// <c>AddLumoAuthBearer</c> or <c>AddLumoAuthWebAppAuthentication</c> for that.
+/// <c>AddLumoAuthBearer</c> or <c>AddLumoAuthWebAppAuthentication</c> for that. The
+/// <c>LumoAuth:Poppy</c> section configures the routes that personal agents call
+/// (<see cref="LumoAuthPoppyOptions"/>); <c>app.UsePoppySessions()</c> protects them.
 /// </summary>
 public static class LumoAuthServiceCollectionExtensions
 {
     /// <summary>
     /// Registers the SDK from configuration: the <c>LumoAuth</c> section of the given root, or the
     /// section itself when a section is passed. <c>LumoAuth:Agent</c> and <c>LumoAuth:AAuth</c>
-    /// register a <see cref="LumoAgent"/> and an <see cref="AAuthClient"/> when present.
+    /// register a <see cref="LumoAgent"/> and an <see cref="AAuthClient"/> when present, and
+    /// <c>LumoAuth:Poppy</c> configures the routes that personal agents call.
     /// </summary>
     public static LumoAuthBuilder AddLumoAuth(this IServiceCollection services, IConfiguration configuration)
     {
@@ -49,6 +52,11 @@ public static class LumoAuthServiceCollectionExtensions
         if (aauth.Exists())
         {
             builder.AddAAuthClient(aauth);
+        }
+        var poppy = section.GetSection("Poppy");
+        if (poppy.Exists())
+        {
+            builder.AddPoppySessions(poppy);
         }
         return builder;
     }
@@ -127,6 +135,7 @@ public sealed class LumoAuthBuilder
             var options = sp.GetRequiredService<IOptions<LumoAgentOptions>>().Value;
             options.BaseUrl ??= lumo.BaseUrl;
             options.OrgId ??= lumo.OrgId;
+            options.CustomDomain ??= lumo.CustomDomain;
             options.HttpClient ??= LumoAuthServiceCollectionExtensions.ResolveHttpClient(sp, options.SkipCertValidation || lumo.SkipCertValidation);
             options.SkipCertValidation |= lumo.SkipCertValidation;
             return new LumoAgent(options);
@@ -154,10 +163,36 @@ public sealed class LumoAuthBuilder
             var options = sp.GetRequiredService<IOptions<AAuthClientOptions>>().Value;
             options.BaseUrl ??= lumo.BaseUrl;
             options.OrgId ??= lumo.OrgId;
+            options.CustomDomain ??= lumo.CustomDomain;
             options.HttpClient ??= LumoAuthServiceCollectionExtensions.ResolveHttpClient(sp, options.SkipCertValidation || lumo.SkipCertValidation);
             options.SkipCertValidation |= lumo.SkipCertValidation;
             return new AAuthClient(options);
         });
+        return this;
+    }
+
+    /// <summary>
+    /// Configures the routes that personal agents call from the <c>LumoAuth:Poppy</c> section
+    /// (<see cref="LumoAuthPoppyOptions.PublicOrigin"/>). The origin is checked when the application
+    /// starts.
+    /// </summary>
+    public LumoAuthBuilder AddPoppySessions(IConfiguration? section = null)
+    {
+        if (section is not null)
+        {
+            Services.Configure<LumoAuthPoppyOptions>(section);
+        }
+        return AddPoppySessions(_ => { });
+    }
+
+    /// <summary>Configures the routes that personal agents call with options set in code. The origin is checked when the application starts.</summary>
+    public LumoAuthBuilder AddPoppySessions(Action<LumoAuthPoppyOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        Services.AddOptions<LumoAuthPoppyOptions>()
+            .Configure(configure)
+            .Validate(options => options.RequirePublicOrigin().Length > 0)
+            .ValidateOnStart();
         return this;
     }
 }

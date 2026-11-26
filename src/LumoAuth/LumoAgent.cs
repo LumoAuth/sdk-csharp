@@ -42,7 +42,8 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     public LumoAgent(LumoAgentOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        BaseUrl = LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl), LumoAuthOptions.DefaultBaseUrl)!.TrimEnd('/');
+        CustomDomain = Internal.CustomDomain.Normalize(LumoAuthOptions.FirstNonBlank(options.CustomDomain, LumoAuthOptions.Env(LumoAuthOptions.EnvCustomDomain)));
+        BaseUrl = CustomDomain ?? LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl), LumoAuthOptions.DefaultBaseUrl)!.TrimEnd('/');
         OrgId = LumoAuthOptions.FirstNonBlank(options.OrgId, LumoAuthOptions.Env(LumoAuthOptions.EnvOrgId));
         var clientId = LumoAuthOptions.FirstNonBlank(options.ClientId, LumoAuthOptions.Env(LumoAgentOptions.EnvClientId));
         var clientSecret = LumoAuthOptions.FirstNonBlank(options.ClientSecret, LumoAuthOptions.Env(LumoAgentOptions.EnvClientSecret));
@@ -59,6 +60,7 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
         {
             BaseUrl = BaseUrl,
             OrgId = OrgId,
+            CustomDomain = CustomDomain,
             TokenProvider = ct => GetAccessTokenAsync(ct)!,
             Timeout = options.Timeout,
             HttpClient = options.HttpClient,
@@ -93,9 +95,13 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     /// <summary>The underlying general-purpose client, for the other namespaces (Zanzibar, ABAC, Auth) and the escape hatch.</summary>
     public LumoAuthClient Client { get; }
 
+    /// <summary>Where requests go: the custom domain when one is set, otherwise the instance URL.</summary>
     public string BaseUrl { get; }
 
     public string? OrgId { get; }
+
+    /// <summary>The organization's custom domain as <c>https://host[:port]</c>, or null when none is set.</summary>
+    public string? CustomDomain { get; }
 
     public string ClientId { get; }
 

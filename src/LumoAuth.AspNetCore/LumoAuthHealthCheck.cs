@@ -20,7 +20,8 @@ public sealed class LumoAuthHealthCheck : IHealthCheck
 
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
     {
-        var path = _lumo.OrgId is null ? "/.well-known/aauth-issuer" : _lumo.OrgPath("/.well-known/openid-configuration");
+        // A custom domain serves the organization's document without an org ID in the path.
+        var path = _lumo.OrgId is null && _lumo.CustomDomain is null ? "/.well-known/aauth-issuer" : _lumo.OrgPath("/.well-known/openid-configuration");
         var data = new Dictionary<string, object> { ["url"] = _lumo.BaseUrl };
         if (_lumo.OrgId is not null)
         {
