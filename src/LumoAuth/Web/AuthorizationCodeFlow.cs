@@ -24,7 +24,17 @@ namespace LumoAuth.Web;
 public sealed class AuthorizationCodeFlow
 {
     /// <summary>The per-login state carried across the redirect. Store it server-side; it holds the PKCE verifier.</summary>
-    public sealed record PendingLogin(string State, string CodeVerifier, string RedirectUri, string ReturnTo, string AuthorizationUrl);
+    public sealed record PendingLogin(string State, string CodeVerifier, string RedirectUri, string ReturnTo, string AuthorizationUrl)
+    {
+        /// <summary>The state and the verifier show as present or absent, and the authorization URL without its query.</summary>
+        private bool PrintMembers(System.Text.StringBuilder builder)
+        {
+            var address = AuthorizationUrl is null ? null : AuthorizationUrl.Split('?')[0];
+            builder.Append("State = ").Append(ModelHelpers.Presence(State)).Append(", CodeVerifier = ").Append(ModelHelpers.Presence(CodeVerifier))
+                .Append(", RedirectUri = ").Append(RedirectUri).Append(", ReturnTo = ").Append(ReturnTo).Append(", AuthorizationUrl = ").Append(address);
+            return true;
+        }
+    }
 
     /// <summary>A signed-in user: their UserInfo claims and the tokens issued for them.</summary>
     public sealed record SignedIn(UserInfo User, TokenResponse Tokens, DateTimeOffset? ExpiresAt)

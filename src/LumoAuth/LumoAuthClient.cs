@@ -201,7 +201,15 @@ public sealed class LumoAuthClient : IDisposable
     /// <param name="BasePath">the server URL, without a trailing slash</param>
     /// <param name="DefaultHeaders">exactly one credential header: X-API-Key or Authorization</param>
     /// <param name="HttpClient">this client's underlying HTTP client</param>
-    public sealed record ApiClientConfig(string BasePath, IReadOnlyDictionary<string, string> DefaultHeaders, HttpClient HttpClient);
+    public sealed record ApiClientConfig(string BasePath, IReadOnlyDictionary<string, string> DefaultHeaders, HttpClient HttpClient)
+    {
+        /// <summary>The credential header shows by name only.</summary>
+        private bool PrintMembers(System.Text.StringBuilder builder)
+        {
+            builder.Append("BasePath = ").Append(BasePath).Append(", DefaultHeaders = ").Append(Models.ModelHelpers.HeaderNames(DefaultHeaders));
+            return true;
+        }
+    }
 
     /// <summary>A client with the same connection settings but a different credential: the way to run checks as a specific user.</summary>
     public LumoAuthClient WithAccessToken(string accessToken)

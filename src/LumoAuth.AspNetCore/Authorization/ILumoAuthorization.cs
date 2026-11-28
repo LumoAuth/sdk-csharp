@@ -27,6 +27,14 @@ public sealed record LumoAuthPrincipal(string Name, LumoAuthClient Client, Check
         }
         return ReferenceEquals(Client, root) ? root.WithAccessToken(UserAccessToken) : Client;
     }
+
+    /// <summary>The user's access token shows as present or absent.</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Name = ").Append(Name).Append(", Options = ").Append(Options)
+            .Append(", UserAccessToken = ").Append(ModelHelpers.Presence(UserAccessToken));
+        return true;
+    }
 }
 
 /// <summary>

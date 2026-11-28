@@ -8,7 +8,14 @@ namespace LumoAuth.Web;
 public static class Pkce
 {
     /// <summary>A generated verifier/challenge pair.</summary>
-    public sealed record Pair(string Verifier, string Challenge);
+    public sealed record Pair(string Verifier, string Challenge)
+    {
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("Verifier = ").Append(Models.ModelHelpers.Presence(Verifier)).Append(", Challenge = ").Append(Challenge);
+            return true;
+        }
+    }
 
     /// <summary>A fresh 48-byte verifier and its S256 challenge.</summary>
     public static Pair Generate()

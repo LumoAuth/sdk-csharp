@@ -95,8 +95,8 @@ public class ResourcesTests
     {
         _server.On("/orgs/acme/api/v1/abac/check", Reply.Json(new { allowed = false, reason = "policy", matchedPolicies = new[] { new { id = "p1", name = "deny-all", effect = "deny", priority = 1 } }, extra = "field" }));
         _server.On("/orgs/acme/api/v1/abac/check-bulk", Reply.Json(new { results = new[] { new { allowed = true }, new { allowed = false } } }));
-        _server.On("/orgs/acme/api/v1/abac/my-attributes", Reply.Json(new { department = "eng" }));
-        _server.On("/orgs/acme/api/v1/abac/resources/document/d1/attributes", Reply.Json(new { classification = "secret" }));
+        _server.On("/orgs/acme/api/v1/abac/my-attributes", Reply.Json(new { user_id = "u1", attributes = new { department = "eng" } }));
+        _server.On("/orgs/acme/api/v1/abac/resources/document/d1/attributes", Reply.Json(new { resourceType = "document", resourceId = "d1", attributes = new { classification = "secret" } }));
         _server.On("/orgs/acme/api/v1/abac/resources/document/d1/attributes/classification", Reply.Empty(204));
         _server.On("/orgs/acme/api/v1/abac/users/u1/attributes/department", Reply.Empty(204));
         _server.On("/orgs/acme/api/v1/abac/attribute-definitions", Reply.Json(new { data = new[] { new { id = "a", slug = "department", attributeType = "user", dataType = "string", isActive = true } } }));
@@ -133,8 +133,8 @@ public class ResourcesTests
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Abac.CheckBulkAsync(new[] { new AbacCheck("document", "read") { Context = new { ip = "a" } }, new AbacCheck("document", "delete") }));
         await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Abac.CheckBulkAsync(Enumerable.Range(0, 101).Select(_ => new AbacCheck("d", "r"))));
 
-        Assert.Equal("eng", (await lumo.Abac.MyAttributesAsync())["department"].GetString());
-        Assert.Equal("secret", (await lumo.Abac.ResourceAttributesAsync("document", "d1"))["classification"].GetString());
+        Assert.Equal("eng", (await lumo.Abac.MyAttributesAsync())["attributes"].GetProperty("department").GetString());
+        Assert.Equal("secret", (await lumo.Abac.ResourceAttributesAsync("document", "d1"))["attributes"].GetProperty("classification").GetString());
         await lumo.Abac.SetResourceAttributeAsync("document", "d1", "classification", "public");
         Assert.Equal("PUT", _server.Last.Method);
         Assert.Equal("public", _server.Last.Json().GetProperty("value").GetString());
@@ -144,6 +144,92 @@ public class ResourcesTests
         Assert.Equal("department", definitions[0].Slug);
         Assert.Equal("type=user", _server.Last.Query);
         await Assert.ThrowsAsync<LumoAuthConfigException>(() => Lumo(null).Abac.MyAttributesAsync());
+    }
+
+    [Fact]
+    public async Task AbacCheckDecodesTheServersNumericPolicyIds()
+    {
+        // The server's answer, as documented: a matched policy has an integer ID. The second entry is the
+        // full policy that a caller with policies.view receives.
+        _server.On("/orgs/acme/api/v1/abac/check", Reply.Json("""
+            {"allowed":true,"reason":"Access allowed by policy: Engineering API Access",
+             "matchedPolicies":[{"id":12,"name":"Engineering API Access"},
+                                {"id":81,"name":"Cardiology","slug":"cardiology","effect":"allow","priority":10,"conditions":{}}],
+             "user_id":"019d6190-9bba-7b5f-a0a5-07a6d10184d2","resourceType":"api","action":"read","resourceId":"internal-api-v1"}
+            """));
+
+        var decision = await Lumo().Abac.CheckAsync(new AbacCheck("api", "read", "internal-api-v1"));
+        Assert.True(decision.Allowed);
+        Assert.Equal("12", decision.MatchedPolicies[0].Id);
+        Assert.Null(decision.MatchedPolicies[0].Effect);
+        Assert.Null(decision.MatchedPolicies[0].Priority);
+        Assert.Equal("81", decision.MatchedPolicies[1].Id);
+        Assert.Equal("allow", decision.MatchedPolicies[1].Effect);
+        Assert.Equal(10, decision.MatchedPolicies[1].Priority);
+        Assert.Equal("019d6190-9bba-7b5f-a0a5-07a6d10184d2", decision.UserId);
+    }
+
+    [Fact]
+    public async Task AbacAttributeDefinitionsMatchTheServersShape()
+    {
+        _server.On("/orgs/acme/api/v1/abac/attribute-definitions", Reply.Json("""
+            {"data":[{"id":7,"name":"Department","slug":"department","description":null,"attributeType":"user","dataType":"string",
+                      "validationRules":null,"defaultValue":"none","isRequired":true,"isSystem":false,"builtIn":false,
+                      "createdAt":"2026-11-27T10:00:00+00:00","updatedAt":null}],
+             "pagination":{"total":1,"page":1,"limit":1,"totalPages":1,"hasNextPage":false,"hasPreviousPage":false}}
+            """));
+
+        var definition = Assert.Single(await Lumo().Abac.AttributeDefinitionsAsync());
+        Assert.Equal("7", definition.Id);
+        Assert.Equal("department", definition.Slug);
+        Assert.True(definition.IsRequired);
+        Assert.False(definition.IsSystem);
+        Assert.False(definition.BuiltIn);
+        Assert.Equal("none", definition.DefaultValue.GetString());
+        Assert.Equal(new DateTimeOffset(2026, 11, 27, 10, 0, 0, TimeSpan.Zero), definition.CreatedAt);
+        Assert.Null(definition.UpdatedAt);
+    }
+
+    [Fact]
+    public async Task AConfidentialApplicationAuthenticatesItsOwnTokenExchange()
+    {
+        _server.On("/orgs/acme/api/v1/oauth/token", Reply.Json(new { access_token = "A", expires_in = 600, issued_token_type = AuthResource.TokenTypeAccessToken }));
+        var lumo = Lumo();
+        var exchange = new TokenExchangeRequest("USER-TOKEN") { Resource = "https://orders.example.com", Scopes = new[] { "orders:read" } };
+
+        // Without client authentication the exchange carries no credential of the application.
+        await lumo.Auth.TokenExchangeAsync(exchange);
+        Assert.Null(_server.Last.Header("Authorization"));
+        Assert.False(_server.Last.Form().ContainsKey("client_id"));
+
+        await lumo.Auth.TokenExchangeAsync(exchange with { Client = ClientAuthentication.SecretBasic("app id", "s3cr:et") });
+        // RFC 6749 2.3.1: each part is form-encoded, then "id:secret" is Base64-encoded.
+        Assert.Equal("Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("app+id:s3cr%3Aet")), _server.Last.Header("Authorization"));
+        Assert.Null(_server.Last.Header("X-API-Key"));
+        var form = _server.Last.Form();
+        Assert.Equal("USER-TOKEN", form["subject_token"]);
+        Assert.Equal("https://orders.example.com", form["resource"]);
+        Assert.False(form.ContainsKey("client_secret"));
+
+        await lumo.Auth.TokenExchangeAsync(exchange with { Client = ClientAuthentication.SecretPost("app", "sec") });
+        Assert.Null(_server.Last.Header("Authorization"));
+        Assert.Equal("app", _server.Last.Form()["client_id"]);
+        Assert.Equal("sec", _server.Last.Form()["client_secret"]);
+
+        var signed = 0;
+        var jwt = ClientAuthentication.PrivateKeyJwt("app", () => "assertion-" + ++signed);
+        await lumo.Auth.TokenExchangeAsync(exchange with { Client = jwt });
+        await lumo.Auth.TokenExchangeAsync(exchange with { Client = jwt });
+        form = _server.Last.Form();
+        Assert.Equal("app", form["client_id"]);
+        Assert.Equal(ClientAuthentication.AssertionTypeJwtBearer, form["client_assertion_type"]);
+        Assert.Equal("assertion-2", form["client_assertion"]);
+        Assert.False(form.ContainsKey("client_secret"));
+
+        Assert.Throws<LumoAuthValidationException>(() => ClientAuthentication.SecretBasic("app", " "));
+        Assert.Throws<LumoAuthValidationException>(() => ClientAuthentication.PrivateKeyJwt("", () => "x"));
+        Assert.DoesNotContain("sec ", ClientAuthentication.SecretPost("app", "sec").ToString());
+        Assert.Contains("ClientSecret = present", ClientAuthentication.SecretPost("app", "sec").ToString());
     }
 
     // ── agents ────────────────────────────────────────────────────────

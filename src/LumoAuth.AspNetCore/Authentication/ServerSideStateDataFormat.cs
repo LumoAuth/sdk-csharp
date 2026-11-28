@@ -1,0 +1,91 @@
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Caching.Distributed;
+
+namespace LumoAuth.AspNetCore.Authentication;
+
+/// <summary>
+/// Keeps the sign-in data of the OpenID Connect handler on the server and sends only a random key as
+/// <c>state</c>. The handler's default format puts that data (the return address, the PKCE verifier, the
+/// correlation ID) into <c>state</c>, encrypted: 300 to 900 characters, while LumoAuth accepts a
+/// <c>state</c> of at most 255 characters. This format sends 32 characters.
+/// </summary>
+/// <remarks>
+/// The data is encrypted with ASP.NET Core data protection and kept in the app's
+/// <see cref="IDistributedCache"/> until the sign-in returns, at most for the handler's
+/// <c>RemoteAuthenticationTimeout</c>. Each key works once. The handler still checks its correlation cookie,
+/// so a key is of no use in another browser. An app that runs on more than one server needs a shared
+/// <see cref="IDistributedCache"/> (Redis or SQL Server, for example) and shared data protection keys.
+/// </remarks>
+public sealed class ServerSideStateDataFormat : ISecureDataFormat<AuthenticationProperties>
+{
+    private const string CacheKeyPrefix = "LumoAuth.AspNetCore.OidcState:";
+    private const int KeyBytes = 16;
+
+    private readonly IDistributedCache _cache;
+    private readonly ISecureDataFormat<AuthenticationProperties> _protected;
+    private readonly Func<TimeSpan> _lifetime;
+
+    /// <param name="cache">where the sign-in data waits for the callback</param>
+    /// <param name="protector">encrypts the sign-in data in the cache</param>
+    /// <param name="lifetime">how long a sign-in may take</param>
+    public ServerSideStateDataFormat(IDistributedCache cache, IDataProtector protector, Func<TimeSpan> lifetime)
+    {
+        ArgumentNullException.ThrowIfNull(cache);
+        ArgumentNullException.ThrowIfNull(protector);
+        ArgumentNullException.ThrowIfNull(lifetime);
+        _cache = cache;
+        _protected = new PropertiesDataFormat(protector);
+        _lifetime = lifetime;
+    }
+
+    public string Protect(AuthenticationProperties data) => Protect(data, null);
+
+    public string Protect(AuthenticationProperties data, string? purpose)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(KeyBytes)).ToLowerInvariant();
+        var lifetime = _lifetime();
+        _cache.SetString(CacheKeyPrefix + key, _protected.Protect(data, purpose), new DistributedCacheEntryOptions
+        {
+            AbsoluteExpirationRelativeToNow = lifetime > TimeSpan.Zero ? lifetime : TimeSpan.FromMinutes(15),
+        });
+        return key;
+    }
+
+    public AuthenticationProperties? Unprotect(string? protectedText) => Unprotect(protectedText, null);
+
+    public AuthenticationProperties? Unprotect(string? protectedText, string? purpose)
+    {
+        if (!IsKey(protectedText))
+        {
+            return null;
+        }
+        var cacheKey = CacheKeyPrefix + protectedText;
+        var stored = _cache.GetString(cacheKey);
+        if (stored is null)
+        {
+            return null;
+        }
+        // Each key works once, so a callback cannot be replayed.
+        _cache.Remove(cacheKey);
+        return _protected.Unprotect(stored, purpose);
+    }
+
+    private static bool IsKey(string? text)
+    {
+        if (text is null || text.Length != KeyBytes * 2)
+        {
+            return false;
+        }
+        foreach (var c in text)
+        {
+            if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}

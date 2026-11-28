@@ -37,7 +37,8 @@ public sealed class LumoAuthBearerOptions : AuthenticationSchemeOptions
 /// <summary>
 /// Resolves a LumoAuth bearer token to a <see cref="ClaimsPrincipal"/> through the UserInfo
 /// endpoint. The principal's name is the <c>sub</c> claim; roles, agent capabilities and (optionally)
-/// permissions become claims, so <c>[Authorize(Roles = "admin")]</c> and policy checks work unchanged.
+/// permissions become claims, so <c>[Authorize(Roles = "account-manager")]</c> and policy checks work unchanged
+/// (each role as LumoAuth names it and as its slug, see <see cref="LumoAuthRoles"/>).
 /// </summary>
 public sealed class LumoAuthBearerHandler : AuthenticationHandler<LumoAuthBearerOptions>
 {
@@ -121,7 +122,7 @@ public sealed class LumoAuthBearerHandler : AuthenticationHandler<LumoAuthBearer
         {
             identity.AddClaim(new Claim(ClaimTypes.Email, info.Email));
         }
-        foreach (var role in info.Roles)
+        foreach (var role in info.Roles.SelectMany(LumoAuthRoles.ClaimValues).Distinct(StringComparer.Ordinal))
         {
             identity.AddClaim(new Claim(options.RoleClaimType, role));
         }

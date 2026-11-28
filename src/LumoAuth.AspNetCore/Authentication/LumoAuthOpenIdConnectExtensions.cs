@@ -4,6 +4,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OAuth.Claims;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -59,16 +61,55 @@ public static class LumoAuthOpenIdConnectExtensions
     public static AuthenticationBuilder AddLumoAuthOpenIdConnect(this AuthenticationBuilder builder, Action<OpenIdConnectOptions>? configure = null)
         => AddLumoAuthOpenIdConnect(builder, LumoAuthDefaults.OpenIdConnectScheme, configure);
 
+    /// <remarks>
+    /// The handler keeps its sign-in data on the server (<see cref="ServerSideStateDataFormat"/>) and sends a
+    /// 32-character <c>state</c>, because LumoAuth refuses a <c>state</c> longer than 255 characters. The data
+    /// waits in the app's <see cref="IDistributedCache"/>; when the app registers none, an in-memory cache is
+    /// added. An app on more than one server registers a shared one. A <c>StateDataFormat</c> that
+    /// <paramref name="configure"/> sets is used instead.
+    /// <para>A sign-out through this scheme also signs out of the app's session (the handler's sign-in
+    /// scheme, the cookie), so <c>HttpContext.SignOutAsync()</c> ends both sessions.</para>
+    /// </remarks>
     public static AuthenticationBuilder AddLumoAuthOpenIdConnect(this AuthenticationBuilder builder, string scheme, Action<OpenIdConnectOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        builder.Services.AddDistributedMemoryCache();
         builder.Services.AddOptions<OpenIdConnectOptions>(scheme)
-            .Configure<IOptions<LumoAuthOptions>, IOptions<LumoAuthLoginOptions>>((options, lumo, login) =>
+            .Configure<IOptions<LumoAuthOptions>, IOptions<LumoAuthLoginOptions>, IDistributedCache, IDataProtectionProvider>((options, lumo, login, cache, dataProtection) =>
             {
                 Configure(options, lumo.Value, login.Value);
+                var protector = dataProtection.CreateProtector(typeof(ServerSideStateDataFormat).FullName!, scheme, "v1");
+                options.StateDataFormat = new ServerSideStateDataFormat(cache, protector, () => options.RemoteAuthenticationTimeout);
                 configure?.Invoke(options);
             });
+        // After every Configure of the app, so that an event handler of the app is kept and runs after this one.
+        builder.Services.PostConfigure<OpenIdConnectOptions>(scheme, EndTheAppSessionOnSignOut);
         return builder.AddOpenIdConnect(scheme, "LumoAuth", _ => { });
+    }
+
+    /// <summary>
+    /// Makes a sign-out through the OpenID Connect scheme also sign out of the app's session. The handler
+    /// sends the browser to LumoAuth's end-session endpoint, but by itself keeps the cookie that holds the
+    /// app's session, so the person would stay signed in to the app.
+    /// </summary>
+    internal static void EndTheAppSessionOnSignOut(OpenIdConnectOptions options)
+    {
+        var events = options.Events ??= new OpenIdConnectEvents();
+        var next = events.OnRedirectToIdentityProviderForSignOut;
+        events.OnRedirectToIdentityProviderForSignOut = async context =>
+        {
+            var session = context.Options.SignInScheme;
+            if (string.IsNullOrEmpty(session))
+            {
+                var schemes = context.HttpContext.RequestServices.GetRequiredService<IAuthenticationSchemeProvider>();
+                session = (await schemes.GetDefaultSignInSchemeAsync().ConfigureAwait(false))?.Name;
+            }
+            if (!string.IsNullOrEmpty(session) && session != context.Scheme.Name)
+            {
+                await context.HttpContext.SignOutAsync(session).ConfigureAwait(false);
+            }
+            await next(context).ConfigureAwait(false);
+        };
     }
 
     /// <summary>
@@ -131,7 +172,7 @@ public static class LumoAuthOpenIdConnectExtensions
         {
             options.Scope.Add(scope);
         }
-        options.ClaimActions.Add(new JsonArrayClaimAction(LumoAuthDefaults.RoleClaimType, "roles"));
+        options.ClaimActions.Add(new JsonArrayClaimAction(LumoAuthDefaults.RoleClaimType, "roles", LumoAuthRoles.ClaimValues));
         options.ClaimActions.Add(new JsonArrayClaimAction(LumoAuthDefaults.CapabilityClaimType, "capabilities"));
         options.ClaimActions.MapJsonKey(LumoAuthDefaults.AgentIdClaimType, "agent_id");
         options.ClaimActions.MapJsonKey(ClaimTypes.Email, "email");
@@ -144,10 +185,12 @@ public static class LumoAuthOpenIdConnectExtensions
     private sealed class JsonArrayClaimAction : ClaimAction
     {
         private readonly string _jsonKey;
+        private readonly Func<string, IReadOnlyList<string>> _values;
 
-        public JsonArrayClaimAction(string claimType, string jsonKey) : base(claimType, ClaimValueTypes.String)
+        public JsonArrayClaimAction(string claimType, string jsonKey, Func<string, IReadOnlyList<string>>? values = null) : base(claimType, ClaimValueTypes.String)
         {
             _jsonKey = jsonKey;
+            _values = values ?? (value => new[] { value });
         }
 
         public override void Run(JsonElement userData, ClaimsIdentity identity, string issuer)
@@ -158,10 +201,17 @@ public static class LumoAuthOpenIdConnectExtensions
             }
             foreach (var item in array.EnumerateArray())
             {
-                var value = item.ValueKind == JsonValueKind.String ? item.GetString() : item.GetRawText();
-                if (!string.IsNullOrEmpty(value) && !identity.HasClaim(ClaimType, value))
+                var raw = item.ValueKind == JsonValueKind.String ? item.GetString() : item.GetRawText();
+                if (string.IsNullOrEmpty(raw))
                 {
-                    identity.AddClaim(new Claim(ClaimType, value, ValueType, issuer));
+                    continue;
+                }
+                foreach (var value in _values(raw))
+                {
+                    if (!identity.HasClaim(ClaimType, value))
+                    {
+                        identity.AddClaim(new Claim(ClaimType, value, ValueType, issuer));
+                    }
                 }
             }
         }

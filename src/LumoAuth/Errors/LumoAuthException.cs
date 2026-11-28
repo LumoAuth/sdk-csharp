@@ -10,12 +10,13 @@ namespace LumoAuth.Errors;
 /// │   ├── LumoAuthPermissionDeniedException  403
 /// │   ├── LumoAuthNotFoundException          404
 /// │   └── LumoAuthRateLimitException         429 (carries Retry-After)
+/// │       └── LumoAuthBudgetExceededException    the agent's budget is spent (429 budget_exceeded, or CheckBudgetAsync)
 /// ├── LumoAuthValidationException        bad input, or a response shape the SDK cannot use
 /// ├── LumoAuthConfigException            missing or invalid configuration
 /// ├── LumoAuthNetworkException           transport failure (DNS, TLS, timeout, cancellation)
 /// ├── LumoAuthApprovalDeniedException    a human declined the action
 /// ├── LumoAuthApprovalTimeoutException   nobody responded in time
-/// └── LumoAuthBudgetExceededException    the agent's budget is spent
+/// └── LumoAuthApprovalNotDeliveredException  the approval prompt reached no device
 /// </code>
 /// <see cref="Code"/> is the stable code shared with the other SDKs (<see cref="ErrorCodes"/>).
 /// </summary>

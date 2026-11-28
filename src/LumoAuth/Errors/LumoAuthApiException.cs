@@ -6,8 +6,8 @@ namespace LumoAuth.Errors;
 /// Thrown when the server answers with a non-2xx status. <see cref="StatusCode"/> is the HTTP
 /// status and <see cref="Body"/> the decoded response body (a JSON value when the body parsed as
 /// JSON, a string value otherwise, null when empty).
-/// <para>The four common statuses have their own subclasses; <see cref="Create"/> builds the right
-/// one from a response.</para>
+/// <para>The four common statuses have their own subclasses, and so has a spent agent budget;
+/// <see cref="Create"/> builds the right one from a response.</para>
 /// </summary>
 public class LumoAuthApiException : LumoAuthException
 {
@@ -23,9 +23,17 @@ public class LumoAuthApiException : LumoAuthException
         Body = body;
     }
 
-    /// <summary>Builds the subclass matching the status (401, 403, 404, 429) or a plain API exception.</summary>
+    /// <summary>
+    /// Builds the subclass matching the status (401, 403, 404, 429) or a plain API exception. A body code that
+    /// names a more specific error wins over the status: <c>budget_exceeded</c> gives a
+    /// <see cref="LumoAuthBudgetExceededException"/>, which is a <see cref="LumoAuthRateLimitException"/>.
+    /// </summary>
     public static LumoAuthApiException Create(int statusCode, string? code, string message, JsonElement? body, TimeSpan? retryAfter = null)
     {
+        if (string.Equals(code, LumoAuthBudgetExceededException.BodyCode, StringComparison.Ordinal))
+        {
+            return new LumoAuthBudgetExceededException(statusCode, code, message, body, retryAfter);
+        }
         return statusCode switch
         {
             401 => new LumoAuthAuthenticationException(statusCode, code, message, body),
@@ -134,4 +142,39 @@ public class LumoAuthRateLimitException : LumoAuthApiException
 
     /// <summary>How long the server asked the client to wait, when it said.</summary>
     public TimeSpan? RetryAfter { get; }
+}
+
+/// <summary>
+/// The agent's budget policy blocks the action. It is a <see cref="LumoAuthRateLimitException"/>, so code that
+/// catches the rate-limit error keeps working.
+/// <list type="bullet">
+/// <item>LumoAuth refused the call: a 429 answer with the body code <c>budget_exceeded</c>. Every metered call of
+/// an agent (Ask, token, JIT, attestation) is refused this way while a limit of its budget is reached.
+/// <see cref="LumoAuthRateLimitException.RetryAfter"/> is the time until the spent window starts again,
+/// <see cref="LumoAuthException.Code"/> is <c>budget_exceeded</c>, and <see cref="Budget"/> is null: read the
+/// budget with <c>agent.BudgetAsync()</c>.</item>
+/// <item><c>CheckBudgetAsync</c> found the budget spent, without a request: <see cref="LumoAuthApiException.StatusCode"/>
+/// is 0, the code is <see cref="ErrorCodes.BudgetExceeded"/> and <see cref="Budget"/> is the policy that did.</item>
+/// </list>
+/// </summary>
+public class LumoAuthBudgetExceededException : LumoAuthRateLimitException
+{
+    /// <summary>The body code of LumoAuth's refusal for a spent agent budget.</summary>
+    public const string BodyCode = "budget_exceeded";
+
+    /// <summary>A spent budget that the SDK found locally.</summary>
+    public LumoAuthBudgetExceededException(Models.AgentBudget budget)
+        : base(0, ErrorCodes.BudgetExceeded, "agent budget exceeded", null, null)
+    {
+        Budget = budget;
+    }
+
+    /// <summary>LumoAuth's answer with the body code <c>budget_exceeded</c>.</summary>
+    public LumoAuthBudgetExceededException(int statusCode, string? code, string message, JsonElement? body, TimeSpan? retryAfter)
+        : base(statusCode, code, message, body, retryAfter)
+    {
+    }
+
+    /// <summary>The policy that blocked the action, when the SDK checked it locally; null for a refusal by LumoAuth.</summary>
+    public Models.AgentBudget? Budget { get; }
 }

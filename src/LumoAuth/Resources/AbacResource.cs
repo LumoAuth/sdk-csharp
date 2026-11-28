@@ -106,7 +106,11 @@ public sealed class AbacResource
         return Json.ToList(results).Select(item => Json.Convert<AbacDecision>(item, "abac.checkBulk")!).ToArray();
     }
 
-    /// <summary>Every ABAC attribute for the authenticated user, built-in and custom.</summary>
+    /// <summary>
+    /// Every ABAC attribute of the authenticated user, built-in and custom. The answer is returned as
+    /// LumoAuth sends it: <c>user_id</c>, and <c>attributes</c>, an object of attribute values keyed by name
+    /// (<c>mine["attributes"].GetProperty("department")</c>).
+    /// </summary>
     public async Task<IReadOnlyDictionary<string, JsonElement>> MyAttributesAsync(CancellationToken cancellationToken = default)
     {
         var node = await _http.CallElementAsync(Routes.AbacMyAttributes, null, null, cancellationToken).ConfigureAwait(false);
@@ -124,7 +128,10 @@ public sealed class AbacResource
         await _http.CallElementAsync(Routes.AbacSetUserAttribute, parameters, ApiRequest.Json(ValueBody(value)), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>The ABAC attributes attached to one resource.</summary>
+    /// <summary>
+    /// The ABAC attributes attached to one resource. The answer is returned as LumoAuth sends it:
+    /// <c>resourceType</c>, <c>resourceId</c>, and <c>attributes</c>, an object of attribute values keyed by slug.
+    /// </summary>
     public async Task<IReadOnlyDictionary<string, JsonElement>> ResourceAttributesAsync(string resourceType, string resourceId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(resourceType) || string.IsNullOrWhiteSpace(resourceId))

@@ -81,6 +81,36 @@ public class ContractTests
     }
 
     [SkippableFact]
+    public void ErrorClassesFollowTheParentsAndTheMapsOfTheContract()
+    {
+        Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
+        var contract = ContractFiles.Load("errors.json");
+        var byName = contract.GetProperty("errors").EnumerateArray().ToDictionary(e => e.GetProperty("name").GetString()!);
+        Type ClassOf(JsonElement error) => typeof(LumoAuthException).Assembly.GetType("LumoAuth.Errors." + error.GetProperty("csharp").GetString())!;
+        foreach (var error in byName.Values)
+        {
+            if (error.GetProperty("parent").ValueKind == JsonValueKind.Null)
+            {
+                continue;
+            }
+            var parent = ClassOf(byName[error.GetProperty("parent").GetString()!]);
+            Assert.True(ClassOf(error).BaseType == parent, $"{ClassOf(error).Name} extends {parent.Name}");
+        }
+        foreach (var entry in contract.GetProperty("http_status_map").EnumerateObject())
+        {
+            var raised = LumoAuthApiException.Create(int.Parse(entry.Name, System.Globalization.CultureInfo.InvariantCulture), null, "m", null);
+            Assert.Equal(ClassOf(byName[entry.Value.GetString()!]), raised.GetType());
+        }
+        foreach (var entry in contract.GetProperty("body_code_map").EnumerateObject())
+        {
+            var error = byName[entry.Value.GetString()!];
+            var status = error.GetProperty("status").ValueKind == JsonValueKind.Number ? error.GetProperty("status").GetInt32() : 400;
+            var raised = LumoAuthApiException.Create(status, entry.Name, "m", null);
+            Assert.Equal(ClassOf(error), raised.GetType());
+        }
+    }
+
+    [SkippableFact]
     public void SdkVersionMatchesFeatures()
     {
         Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
@@ -92,7 +122,13 @@ public class ContractTests
     public void RoutesFileIsCurrent()
     {
         Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
+        // A route that features.json lists under known_missing_routes is not in the registry (the parity
+        // report fails when it is).
+        var missing = ContractFiles.Load("features.json").GetProperty("sdks").GetProperty("csharp").TryGetProperty("known_missing_routes", out var allowed)
+            ? allowed.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
         var contract = ContractFiles.Load("routes.json").GetProperty("routes").EnumerateArray()
+            .Where(r => !missing.Contains(r.GetProperty("name").GetString()!))
             .Select(r => (r.GetProperty("name").GetString()!, r.GetProperty("method").GetString()!, r.GetProperty("path").GetString()!))
             .OrderBy(r => r.Item1, StringComparer.Ordinal).ToArray();
         var registry = Routes.All.Select(kv => (kv.Key, kv.Value.Method, kv.Value.Path)).OrderBy(r => r.Key, StringComparer.Ordinal).ToArray();

@@ -503,4 +503,12 @@ public static class AAuthKeys
 /// <param name="PublicKeyPem">the SPKI public key</param>
 /// <param name="Jwk">the public key with use "sig" and the requested kid</param>
 /// <param name="Jwks">a key set ready to publish at <c>/.well-known/jwks.json</c></param>
-public sealed record Keypair(string PrivateKeyPem, string PublicKeyPem, Jwk Jwk, Jwks Jwks);
+public sealed record Keypair(string PrivateKeyPem, string PublicKeyPem, Jwk Jwk, Jwks Jwks)
+{
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("PrivateKeyPem = ").Append(Models.ModelHelpers.Presence(PrivateKeyPem)).Append(", PublicKeyPem = ").Append(PublicKeyPem)
+            .Append(", Jwk = ").Append(Jwk).Append(", Jwks = ").Append(Jwks);
+        return true;
+    }
+}

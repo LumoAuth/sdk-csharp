@@ -31,7 +31,8 @@ public static class PoppyHttpExtensions
         // Checked here, not at the first request, so that a configuration mistake stops the start.
         options.RequirePublicOrigin();
         lumo.Poppy.RequireCredentials();
-        return app.Use(next => new PoppySessionMiddleware(next, lumo, options).InvokeAsync);
+        var logger = app.ApplicationServices.GetService<Microsoft.Extensions.Logging.ILogger<PoppySessionMiddleware>>();
+        return app.Use(next => new PoppySessionMiddleware(next, lumo, options, logger).InvokeAsync);
     }
 
     /// <summary>
@@ -77,5 +78,26 @@ public static class PoppyHttpExtensions
             response.ContentLength = bytes.Length;
             await response.Body.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>The body of <see cref="WritePoppyUnavailableAsync"/>.</summary>
+    public const string UnavailableBody = "{\"error\":\"temporarily_unavailable\",\"error_description\":\"Requests from personal agents cannot be verified right now.\"}";
+
+    /// <summary>
+    /// Answers a request that cannot be verified now: <c>503</c> with <see cref="UnavailableBody"/>,
+    /// <c>Content-Type: application/json</c> and <c>Cache-Control: no-store</c>. The middleware uses it when
+    /// LumoAuth cannot be asked or refuses this application's own call (for example while the protocol is
+    /// switched off for the organization). Use it in your own code when <c>lumo.Poppy.VerifyRequestAsync</c>
+    /// throws a <see cref="LumoAuthException"/>: never relay that error to the personal agent.
+    /// </summary>
+    public static async Task WritePoppyUnavailableAsync(this HttpResponse response, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        var bytes = Encoding.UTF8.GetBytes(UnavailableBody);
+        response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        response.Headers.CacheControl = "no-store";
+        response.ContentType = "application/json";
+        response.ContentLength = bytes.Length;
+        await response.Body.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
     }
 }

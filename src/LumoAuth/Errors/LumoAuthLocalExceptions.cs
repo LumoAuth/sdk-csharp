@@ -107,13 +107,4 @@ public class LumoAuthApprovalNotDeliveredException : LumoAuthException
     public int StatusCode { get; }
 }
 
-/// <summary>The agent's budget policy blocks the action. <see cref="Budget"/> is the policy that did.</summary>
-public class LumoAuthBudgetExceededException : LumoAuthException
-{
-    public LumoAuthBudgetExceededException(AgentBudget budget) : base(ErrorCodes.BudgetExceeded, "agent budget exceeded", null)
-    {
-        Budget = budget;
-    }
 
-    public AgentBudget Budget { get; }
-}

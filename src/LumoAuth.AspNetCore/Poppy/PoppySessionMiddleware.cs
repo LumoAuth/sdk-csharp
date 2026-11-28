@@ -3,6 +3,8 @@ using LumoAuth.Models;
 using LumoAuth.Resources;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LumoAuth.AspNetCore.Poppy;
 
@@ -14,8 +16,12 @@ namespace LumoAuth.AspNetCore.Poppy;
 ///     <see cref="PoppyHttpExtensions.GetPoppyVerification"/>.</item>
 ///   <item>A refused request gets the status, the headers and the body that LumoAuth returned,
 ///     unchanged. The handler does not run.</item>
-///   <item>An SDK error (LumoAuth unreachable, or a 401, 403, 404 or 429 about this application's
-///     own call) is not caught, so that ASP.NET Core answers 500. Nothing of it is relayed.</item>
+///   <item>A request that cannot be verified (LumoAuth unreachable, an answer of an unexpected shape, or a
+///     401, 403, 404 or 429 about this application's own call, for example while the protocol is switched
+///     off for the organization) gets <c>503</c> with the fixed body of
+///     <see cref="PoppyHttpExtensions.WritePoppyUnavailableAsync"/>, and the reason is logged as an error.
+///     Nothing of LumoAuth's answer is relayed, and the handler does not run. A configuration error
+///     (<see cref="LumoAuthConfigException"/>) is thrown.</item>
 /// </list>
 /// The middleware does not read the request body, and it never reads the <c>Host</c> or
 /// <c>X-Forwarded-*</c> headers.
@@ -27,9 +33,17 @@ public sealed class PoppySessionMiddleware
     private readonly RequestDelegate _next;
     private readonly LumoAuthClient _lumo;
     private readonly string _publicOrigin;
+    private readonly ILogger _logger;
 
     /// <exception cref="LumoAuthConfigException">the public origin is missing or malformed, or the client has no client ID and secret</exception>
     public PoppySessionMiddleware(RequestDelegate next, LumoAuthClient lumo, LumoAuthPoppyOptions options)
+        : this(next, lumo, options, null)
+    {
+    }
+
+    /// <param name="logger">gets the reason when a request cannot be verified</param>
+    /// <exception cref="LumoAuthConfigException">the public origin is missing or malformed, or the client has no client ID and secret</exception>
+    public PoppySessionMiddleware(RequestDelegate next, LumoAuthClient lumo, LumoAuthPoppyOptions options, ILogger<PoppySessionMiddleware>? logger)
     {
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(lumo);
@@ -38,6 +52,7 @@ public sealed class PoppySessionMiddleware
         _lumo = lumo;
         _publicOrigin = options.RequirePublicOrigin();
         lumo.Poppy.RequireCredentials();
+        _logger = logger ?? (ILogger)NullLogger.Instance;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -48,13 +63,26 @@ public sealed class PoppySessionMiddleware
             await _next(context).ConfigureAwait(false);
             return;
         }
-        var verification = await _lumo.Poppy.VerifyRequestAsync(
-            _publicOrigin,
-            context.Request.Method,
-            RawTarget(context),
-            ProtocolHeaders(context.Request),
-            requirement.ToOptions(),
-            context.RequestAborted).ConfigureAwait(false);
+        PoppyVerification verification;
+        try
+        {
+            verification = await _lumo.Poppy.VerifyRequestAsync(
+                _publicOrigin,
+                context.Request.Method,
+                RawTarget(context),
+                ProtocolHeaders(context.Request),
+                requirement.ToOptions(),
+                context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (LumoAuthException e) when (e is not LumoAuthConfigException)
+        {
+            // The error is about this application's own call to LumoAuth (or LumoAuth is unreachable): the
+            // personal agent learns only that the request cannot be verified now.
+            _logger.LogError(e, "A request from a personal agent could not be verified ({Status} {Code}); it was answered with 503",
+                (e as LumoAuthApiException)?.StatusCode ?? 0, e.Code);
+            await context.Response.WritePoppyUnavailableAsync(context.RequestAborted).ConfigureAwait(false);
+            return;
+        }
         if (!verification.Active)
         {
             await context.Response.WritePoppyRefusalAsync(verification, context.RequestAborted).ConfigureAwait(false);

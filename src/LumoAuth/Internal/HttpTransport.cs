@@ -38,6 +38,17 @@ public sealed class HttpTransport
     {
         /// <summary>The organization's custom domain. When it is set, it replaces <see cref="BaseUrl"/> and no path carries <c>/orgs/{orgId}</c>.</summary>
         public string? CustomDomain { get; init; }
+
+        /// <summary>The credentials show as present or absent, and the headers by name only.</summary>
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("BaseUrl = ").Append(BaseUrl).Append(", CustomDomain = ").Append(CustomDomain).Append(", OrgId = ").Append(OrgId)
+                .Append(", ApiKey = ").Append(Models.ModelHelpers.Presence(ApiKey))
+                .Append(", TokenProvider = ").Append(TokenProvider is null ? "absent" : "present")
+                .Append(", Timeout = ").Append(Timeout).Append(", SkipCertValidation = ").Append(SkipCertValidation)
+                .Append(", Headers = ").Append(Models.ModelHelpers.HeaderNames(Headers)).Append(", UserAgent = ").Append(UserAgent);
+            return true;
+        }
     }
 
     /// <summary>The path segment that names the organization on the platform host. A custom domain serves the same routes without it.</summary>

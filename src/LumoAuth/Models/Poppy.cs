@@ -18,7 +18,15 @@ namespace LumoAuth.Models;
 /// <c>Poppy-Version</c>, <c>Poppy-Extensions</c>, <c>Authorization</c> and <c>DPoP</c> are sent to
 /// LumoAuth.
 /// </param>
-public sealed record PoppyRequest(string Method, string Url, IEnumerable<KeyValuePair<string, string>> Headers);
+public sealed record PoppyRequest(string Method, string Url, IEnumerable<KeyValuePair<string, string>> Headers)
+{
+    /// <summary>The header values carry the Session and the access token: only their names are printed.</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Method = ").Append(Method).Append(", Url = ").Append(Url).Append(", Headers = ").Append(ModelHelpers.HeaderNames(Headers));
+        return true;
+    }
+}
 
 /// <summary>What one operation needs from a request of a personal agent.</summary>
 public sealed record PoppyVerifyOptions

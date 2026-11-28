@@ -243,7 +243,7 @@ public class PoppySessionTests
     [InlineData(500)]
     [InlineData(200)]
     [InlineData(0)]
-    public async Task AnSdkErrorAnswers500AndNothingOfItReachesThePersonalAgent(int status)
+    public async Task ARequestThatCannotBeVerifiedGets503AndNothingOfLumoAuthsAnswer(int status)
     {
         const string Secret = "internal detail that must stay inside";
         await using var app = new PoppyApp();
@@ -257,24 +257,33 @@ public class PoppySessionTests
                 app.Server.On(PoppyApp.VerifyPath, Reply.Json(new { active = "true", client_id = Agent, note = Secret }));
                 break;
             default:
+                // 404 is what LumoAuth answers while the protocol is switched off for the organization.
                 app.Server.On(PoppyApp.VerifyPath, Reply.Json(status, new { error = "about_this_application", error_description = Secret })
                     .Header("WWW-Authenticate", "Basic realm=\"Personal Agent Protocol\"")
                     .Header("Retry-After", "7"));
                 break;
         }
-        foreach (var path in new[] { "/api/orders", "/mvc/orders", "/by-hand" })
+        // The middleware's routes (minimal API and MVC) answer 503 with a fixed body, never 500.
+        foreach (var path in new[] { "/api/orders", "/mvc/orders" })
         {
             using var response = await app.SendAsync(HttpMethod.Get, path);
-            Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
             var text = await response.Content.ReadAsStringAsync();
-            Assert.Equal("", text);
+            Assert.Equal(PoppyHttpExtensions.UnavailableBody, text);
+            Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
             Assert.DoesNotContain(Secret, text);
             Assert.False(response.Headers.Contains("WWW-Authenticate"), "no challenge of LumoAuth's is relayed");
             Assert.False(response.Headers.Contains("Retry-After"), "no Retry-After of LumoAuth's is relayed");
         }
         Assert.Equal(0, app.Probe.HandlerCalls);
-        Assert.Equal(3, app.Probe.Unhandled.Count);
-        Assert.All(app.Probe.Unhandled, e => Assert.IsAssignableFrom<LumoAuthException>(e));
+        Assert.Empty(app.Probe.Unhandled);
+
+        // Code that calls VerifyRequestAsync by hand gets the exception, and nothing of it is relayed.
+        using var byHand = await app.SendAsync(HttpMethod.Get, "/by-hand");
+        Assert.Equal(HttpStatusCode.InternalServerError, byHand.StatusCode);
+        Assert.Equal("", await byHand.Content.ReadAsStringAsync());
+        Assert.IsAssignableFrom<LumoAuthException>(Assert.Single(app.Probe.Unhandled));
     }
 
     // ── MVC ───────────────────────────────────────────────────────────
@@ -387,16 +396,17 @@ public class PoppySessionTests
                         Assert.True(relay.GetProperty("content_type").GetString() == response.Content.Headers.ContentType?.ToString(), $"{name}: content type");
                         break;
                     default:
+                        // An SDK error never reaches the personal agent: the middleware answers 503 with its own body.
                         Assert.Equal("error", expect.GetProperty("outcome").GetString());
-                        Assert.True(HttpStatusCode.InternalServerError == response.StatusCode, name);
-                        Assert.Equal("", await response.Content.ReadAsStringAsync());
+                        Assert.True(HttpStatusCode.ServiceUnavailable == response.StatusCode, name);
+                        Assert.Equal(PoppyHttpExtensions.UnavailableBody, await response.Content.ReadAsStringAsync());
                         Assert.DoesNotContain(AllHeaders(response).Keys, h => h is "WWW-Authenticate" or "Retry-After");
                         break;
                 }
             }
             var verified = expect.GetProperty("outcome").GetString() == "verified";
             Assert.True((verified ? 2 : 0) == app.Probe.HandlerCalls, $"{name}: the handler runs only for a verified request");
-            Assert.True((expect.GetProperty("outcome").GetString() == "error" ? 2 : 0) == app.Probe.Unhandled.Count, $"{name}: only an SDK error is thrown on");
+            Assert.True(app.Probe.Unhandled.Count == 0, $"{name}: nothing is thrown on to the app's error handler");
         }
     }
 

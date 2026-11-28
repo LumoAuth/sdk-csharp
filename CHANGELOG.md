@@ -2,6 +2,93 @@
 
 ## Unreleased
 
+- **Fixed:** `ToString()` of the types that hold a credential no longer prints it. A record prints
+  every member, so a log line or an exception message with a request, a token answer or a key pair
+  carried its secrets. `CodeExchangeRequest`, `RefreshTokenRequest`, `RevokeRequest`,
+  `TokenExchangeRequest`, `TokenResponse`, `McpToken`, `ApprovalResult`, `PoppyRequest`,
+  `AAuthTokenResponse`, `SignOptions`, `Keypair`, `Pkce.Pair`,
+  `AuthorizationCodeFlow.PendingLogin`, `HttpTransport.Config`, `LumoAuthClient.ApiClientConfig` and
+  (in `LumoAuth.AspNetCore`) `LumoAuthPrincipal` show each secret as `present` or `absent`, header
+  maps by name only, and an authorization URL without its query. Members that are not secret stay
+  readable; properties and equality are unchanged. New `ModelHelpers.Presence` and
+  `ModelHelpers.HeaderNames`.
+- **Fixed:** the consent flow of `DelegationChain`. It built the authorization URL with the agent's
+  client ID, which LumoAuth refuses ("Unknown Application"), and redeemed the code, refreshed and
+  revoked with the agent's credentials. New `DelegationChain(agent, ConsentApplication)`: the URL
+  uses the application's client ID and redirect URI, `openid`, the scopes, `offline_access` (unless
+  `OfflineAccess = false`), PKCE (S256) and a random `state`;
+  `HandleConsentCallbackAsync(sessionId, code, state)` checks the state, and the application
+  redeems the code (with its secret when it is confidential), refreshes the person's token and
+  revokes it. `RevokeAsync` ends the grant at LumoAuth as the application; without an application
+  it only forgets local state (`RevokesAtServer(sessionId)` says which). `DelegationChain(agent)`
+  is new for `SetUserToken`. `DelegationChain(agent, redirectUri)` is obsolete, and its
+  `ConsentUrl` throws `LumoAuthConfigException`. A call `new DelegationChain(agent, null)` no
+  longer compiles (two constructors match): pass a typed value.
+- **Fixed (`LumoAuth.AspNetCore`):** role claims. LumoAuth names each role in the `roles` claim by
+  an identifier such as `ROLE_TENANT_ROLE_ACCOUNT-MANAGER`, so `[Authorize(Roles = "account-manager")]`
+  never matched. The bearer scheme and the OpenID Connect sign-in now add the role's slug in lower
+  case (`account-manager`) next to the identifier, which they keep. `ROLE_USER` and
+  `ROLE_TENANT_ADMIN` are unchanged. New `LumoAuthRoles` does the same mapping for your own code.
+- **Fixed (`LumoAuth.AspNetCore`):** `UsePoppySessions()` answered 500 when LumoAuth could not
+  verify a request (LumoAuth unreachable, an answer of an unexpected shape, or a 401, 403, 404 or
+  429 about the application's own call; LumoAuth answers 404 while the Personal Agent Protocol is
+  switched off). It now answers `503` with the fixed body
+  `{"error":"temporarily_unavailable",…}`, relays nothing of LumoAuth's answer and logs the reason
+  as an error. New `HttpResponse.WritePoppyUnavailableAsync()` gives the same answer in your own
+  code. A configuration error is still thrown.
+- **New:** `DelegationChain.ExchangeForResourceAsync(sessionId, resource, scopes)` and
+  `DelegateToSubAgentForResourceAsync(sessionId, subAgentToken, resource, scopes)` bind the
+  delegated token to an API (RFC 8707 `resource`, the token's `aud`), as the other SDKs do. The
+  session's token for the agent stays as it is.
+- **Fixed:** `DelegationResource.MaxDelegationDepth` is 5, the number of actors that LumoAuth
+  allows (it said 3). `DelegationChain` now recognises LumoAuth's answer for a chain that is too
+  deep (400 `invalid_request`, "Delegation chain too deep: act nesting depth 6 exceeds the maximum
+  of 5") and throws `LumoAuthValidationException` with the limit, as it did for the older
+  `delegation_depth_exceeded` code.
+- **New:** client authentication for a token exchange of a confidential application:
+  `TokenExchangeRequest.Client` with `ClientAuthentication.SecretBasic(...)`, `SecretPost(...)` or
+  `PrivateKeyJwt(clientId, assertionFunction)` (the application signs the assertion; the SDK asks
+  for a new one for each request). Until now the exchange sent no client authentication, so only
+  an agent with its actor token could use it.
+- **Fixed (`LumoAuth.AspNetCore`):** `AddLumoAuthWebAppAuthentication` and `AddLumoAuthOpenIdConnect`
+  could not sign anybody in. ASP.NET Core's OpenID Connect handler sent its encrypted sign-in data
+  as `state` (300 to 900 characters), and LumoAuth refuses a `state` longer than 255 characters.
+  The handler now keeps that data on the server (`ServerSideStateDataFormat`: encrypted with data
+  protection, in the app's `IDistributedCache`, one use per key, for at most
+  `RemoteAuthenticationTimeout`) and sends a 32-character `state`. An in-memory cache is added
+  when the app registers none; an app on more than one server registers a shared one. A
+  `StateDataFormat` set in the `configure` callback is used instead.
+- **Fixed (`LumoAuth.AspNetCore`):** a sign-out through the OpenID Connect scheme, which is the
+  default sign-out scheme of `AddLumoAuthWebAppAuthentication` (`HttpContext.SignOutAsync()`), ended
+  the LumoAuth session but kept the app's cookie, so the person stayed signed in to the app. It now
+  also signs out of the handler's sign-in scheme (the cookie). An event handler of the app for
+  `OnRedirectToIdentityProviderForSignOut` still runs. The README says that a sign-in-only app sets
+  `CredentialOptional = true`.
+- **Fixed:** a 429 answer with the body code `budget_exceeded` (a spent agent budget) now throws
+  `LumoAuthBudgetExceededException`. It extends `LumoAuthRateLimitException`, so `RetryAfter`
+  works and code that catches the rate-limit error keeps working; `Code` is `budget_exceeded`,
+  `StatusCode` 429 and `Budget` null (`Budget` is now `AgentBudget?`). `CheckBudgetAsync` throws
+  the same class as before (`BUDGET_EXCEEDED`, status 0, with the budget). Until now the server's
+  refusal was a plain `LumoAuthRateLimitException`.
+- **New:** `AgentAskResult.DecidedBy` (`capability`, `pdp` or `deny_override`, with constants).
+- **New:** `AgentBudget` has every limit and counter that LumoAuth sends: `MaxApiCallsPerHour`,
+  `MaxApiCallsPerDay`, `MaxTokensPerHour`, `MaxCostPerDayUsd`, `MaxCostPerMonthUsd`, `HardLimitUsd`
+  (null when not set), `ApiCallsThisHour`, `ApiCallsToday`, `TokensUsedThisHour`, `CostTodayUsd`,
+  `CostThisMonthUsd`, and the settings `MaxSteps` and `TimeoutSeconds`. It is read leniently, `Raw`
+  now holds the whole object also inside UserInfo, a limit beyond the `int` range no longer breaks
+  UserInfo, and `Exhausted` without the server's verdict compares every limit with its window.
+- **Tests:** the routes contract test leaves out the routes that `features.json` lists under
+  `known_missing_routes` (`agents.attest`).
+- **Fixed:** `Abac.CheckAsync` no longer throws `LumoAuthValidationException` for a decision that a
+  policy made, and `Abac.AttributeDefinitionsAsync` no longer throws for any definition. LumoAuth
+  sends the IDs of matched policies and attribute definitions as numbers; `AbacMatchedPolicy.Id` and
+  `AbacAttributeDefinition.Id` read them as text (`81` reads as `"81"`).
+- **New:** `AbacAttributeDefinition` has the fields that LumoAuth sends: `DefaultValue`,
+  `IsRequired`, `IsSystem`, `BuiltIn`, `CreatedAt` and `UpdatedAt`. `IsActive` is obsolete: LumoAuth
+  does not send it, so it is always false.
+- **Docs:** `Abac.MyAttributesAsync` and `Abac.ResourceAttributesAsync` return the answer as LumoAuth
+  sends it, with the values under `attributes`. The README example shows it.
+
 ## 1.7.0 — 2026-11-26
 
 - **New:** custom domains. Set `CustomDomain` on `LumoAuthOptions`, `LumoAgentOptions` or

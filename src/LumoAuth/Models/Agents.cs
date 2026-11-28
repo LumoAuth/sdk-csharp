@@ -7,41 +7,236 @@ namespace LumoAuth.Models;
 /// <summary>The decision returned by the Ask API.</summary>
 public sealed record AgentAskResult : IRawPayload<AgentAskResult>
 {
+    /// <summary><see cref="DecidedBy"/>: the agent's capabilities decided.</summary>
+    public const string DecidedByCapability = "capability";
+
+    /// <summary><see cref="DecidedBy"/>: LumoAuth's policy decision point decided.</summary>
+    public const string DecidedByPdp = "pdp";
+
+    /// <summary><see cref="DecidedBy"/>: an explicit ABAC deny decided.</summary>
+    public const string DecidedByDenyOverride = "deny_override";
+
     [JsonPropertyName("allowed")] public bool Allowed { get; init; }
     [JsonPropertyName("action")] public string? Action { get; init; }
     [JsonPropertyName("reason")] public string? Reason { get; init; }
     [JsonPropertyName("audit_id")] public string? AuditId { get; init; }
+
+    /// <summary>
+    /// What made the decision: <see cref="DecidedByCapability"/> (the agent's capabilities), <see cref="DecidedByPdp"/>
+    /// (LumoAuth's policy decision point: a policy or relationship allowed what the capabilities do not cover,
+    /// and every decision for a user) or <see cref="DecidedByDenyOverride"/> (an explicit ABAC deny); null when
+    /// the server did not say.
+    /// </summary>
+    [JsonPropertyName("decided_by")] public string? DecidedBy { get; init; }
     [JsonPropertyName("context")] public IReadOnlyDictionary<string, JsonElement> Context { get; init; } = new Dictionary<string, JsonElement>();
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AgentAskResult WithRaw(JsonElement raw) => this with { Raw = raw };
 }
 
-/// <summary>The budget policy attached to an agent.</summary>
+/// <summary>
+/// The budget of an agent, as UserInfo (<c>budget_policy</c>) and the usage report return it: the limits that
+/// are set, the usage in the current UTC hour, day and month, and the server's verdict.
+/// </summary>
+/// <remarks>
+/// A limit that is not set is null (no limit). The usage counters are 0 when the server did not send them.
+/// Tokens and cost count only reported usage (<c>agent.ReportUsageAsync</c>). Every member is read leniently:
+/// a number may also come as a numeric string, a value of another type reads as unset, so one odd stored
+/// value never makes UserInfo unreadable. <see cref="Raw"/> holds the whole object, also for a budget inside UserInfo.
+/// </remarks>
+[JsonConverter(typeof(AgentBudgetConverter))]
 public sealed record AgentBudget : IRawPayload<AgentBudget>
 {
-    /// <summary>The empty policy: no cap, never exhausted.</summary>
+    /// <summary>The empty policy: no limit, never exhausted.</summary>
     public static readonly AgentBudget None = new();
 
-    [JsonPropertyName("max_tokens_per_day")] public int MaxTokensPerDay { get; init; }
-    [JsonPropertyName("tokens_used_today")] public int TokensUsedToday { get; init; }
+    /// <summary><c>max_tokens_per_day</c>; 0 when none. A value beyond the <see cref="int"/> range reads as <see cref="int.MaxValue"/> (the exact value is in <see cref="Raw"/>).</summary>
+    public int MaxTokensPerDay { get; init; }
+
+    /// <summary><c>tokens_used_today</c>; beyond the <see cref="int"/> range it reads as <see cref="int.MaxValue"/>.</summary>
+    public int TokensUsedToday { get; init; }
+
+    /// <summary><c>max_api_calls_per_hour</c>.</summary>
+    public long? MaxApiCallsPerHour { get; init; }
+
+    /// <summary><c>max_api_calls_per_day</c>.</summary>
+    public long? MaxApiCallsPerDay { get; init; }
+
+    /// <summary><c>max_tokens_per_hour</c>.</summary>
+    public long? MaxTokensPerHour { get; init; }
+
+    /// <summary><c>max_cost_per_day_usd</c>.</summary>
+    public double? MaxCostPerDayUsd { get; init; }
+
+    /// <summary><c>max_cost_per_month_usd</c>.</summary>
+    public double? MaxCostPerMonthUsd { get; init; }
+
+    /// <summary><c>hard_limit</c>: a daily cost limit in USD, like <see cref="MaxCostPerDayUsd"/>; the lower of the two applies.</summary>
+    public double? HardLimitUsd { get; init; }
+
+    /// <summary><c>api_calls_this_hour</c>.</summary>
+    public long ApiCallsThisHour { get; init; }
+
+    /// <summary><c>api_calls_today</c>.</summary>
+    public long ApiCallsToday { get; init; }
+
+    /// <summary><c>tokens_used_this_hour</c>.</summary>
+    public long TokensUsedThisHour { get; init; }
+
+    /// <summary><c>cost_today_usd</c>.</summary>
+    public double CostTodayUsd { get; init; }
+
+    /// <summary><c>cost_this_month_usd</c>.</summary>
+    public double CostThisMonthUsd { get; init; }
+
+    /// <summary><c>max_steps</c>: a setting that LumoAuth stores but does not enforce, for your agent to apply; null when unset or not a whole number.</summary>
+    public int? MaxSteps { get; init; }
+
+    /// <summary><c>timeout_seconds</c>: like <see cref="MaxSteps"/>.</summary>
+    public int? TimeoutSeconds { get; init; }
 
     /// <summary>
     /// The server's own verdict (<c>exhausted</c>): true when any limit (calls, tokens or cost, per
     /// hour, day or month) is reached; null when the server did not report it.
     /// </summary>
-    [JsonPropertyName("exhausted")] public bool? ReportedExhausted { get; init; }
+    public bool? ReportedExhausted { get; init; }
 
-    [JsonIgnore] public JsonElement Raw { get; init; }
+    public JsonElement Raw { get; init; }
 
     public AgentBudget WithRaw(JsonElement raw) => this with { Raw = raw };
 
     /// <summary>
-    /// Whether the agent's budget is spent, so the next metered call would get 429. Uses the server's
-    /// verdict when reported (any limit, any window); otherwise compares the daily token cap with
-    /// today's usage, and a policy without a daily cap is never exhausted.
+    /// Whether the agent's budget is spent, so the next metered call would get 429. Uses the server's verdict
+    /// when reported (any limit, any window). Otherwise it compares every limit that is set with the usage of
+    /// its window, as the server does; a policy without limits is never exhausted.
     /// </summary>
-    public bool Exhausted => ReportedExhausted ?? (MaxTokensPerDay > 0 && TokensUsedToday >= MaxTokensPerDay);
+    public bool Exhausted => ReportedExhausted ?? (
+        Reached(MaxApiCallsPerHour, ApiCallsThisHour)
+        || Reached(MaxApiCallsPerDay, ApiCallsToday)
+        || Reached(MaxTokensPerHour, TokensUsedThisHour)
+        || (MaxTokensPerDay > 0 && TokensUsedToday >= MaxTokensPerDay)
+        || Reached(MaxCostPerDayUsd, CostTodayUsd)
+        || Reached(MaxCostPerMonthUsd, CostThisMonthUsd)
+        || Reached(HardLimitUsd, CostTodayUsd));
+
+    private static bool Reached(double? limit, double used) => limit is > 0 && used >= limit.Value;
+}
+
+/// <summary>Reads and writes <see cref="AgentBudget"/> from the whole JSON object, leniently (see its remarks).</summary>
+public sealed class AgentBudgetConverter : JsonConverter<AgentBudget>
+{
+    public override AgentBudget? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        var raw = document.RootElement.Clone();
+        if (raw.ValueKind != JsonValueKind.Object)
+        {
+            return raw.ValueKind == JsonValueKind.Null ? null : AgentBudget.None;
+        }
+        return new AgentBudget
+        {
+            MaxTokensPerDay = ClampToInt(Count(raw, "max_tokens_per_day")),
+            TokensUsedToday = ClampToInt(Count(raw, "tokens_used_today")),
+            MaxApiCallsPerHour = Positive(Count(raw, "max_api_calls_per_hour")),
+            MaxApiCallsPerDay = Positive(Count(raw, "max_api_calls_per_day")),
+            MaxTokensPerHour = Positive(Count(raw, "max_tokens_per_hour")),
+            MaxCostPerDayUsd = Positive(Amount(raw, "max_cost_per_day_usd")),
+            MaxCostPerMonthUsd = Positive(Amount(raw, "max_cost_per_month_usd")),
+            HardLimitUsd = Positive(Amount(raw, "hard_limit")),
+            ApiCallsThisHour = Count(raw, "api_calls_this_hour") ?? 0,
+            ApiCallsToday = Count(raw, "api_calls_today") ?? 0,
+            TokensUsedThisHour = Count(raw, "tokens_used_this_hour") ?? 0,
+            CostTodayUsd = Amount(raw, "cost_today_usd") ?? 0,
+            CostThisMonthUsd = Amount(raw, "cost_this_month_usd") ?? 0,
+            MaxSteps = WholeSetting(raw, "max_steps"),
+            TimeoutSeconds = WholeSetting(raw, "timeout_seconds"),
+            ReportedExhausted = raw.TryGetProperty("exhausted", out var exhausted) && exhausted.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? exhausted.GetBoolean()
+                : null,
+            Raw = raw,
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, AgentBudget value, JsonSerializerOptions options)
+    {
+        if (value.Raw.ValueKind == JsonValueKind.Object)
+        {
+            value.Raw.WriteTo(writer);
+            return;
+        }
+        writer.WriteStartObject();
+        void Number(string name, double? number)
+        {
+            if (number is { } n)
+            {
+                writer.WriteNumber(name, n);
+            }
+        }
+        if (value.MaxTokensPerDay > 0)
+        {
+            writer.WriteNumber("max_tokens_per_day", value.MaxTokensPerDay);
+        }
+        Number("max_api_calls_per_hour", value.MaxApiCallsPerHour);
+        Number("max_api_calls_per_day", value.MaxApiCallsPerDay);
+        Number("max_tokens_per_hour", value.MaxTokensPerHour);
+        Number("max_cost_per_day_usd", value.MaxCostPerDayUsd);
+        Number("max_cost_per_month_usd", value.MaxCostPerMonthUsd);
+        Number("hard_limit", value.HardLimitUsd);
+        Number("max_steps", value.MaxSteps);
+        Number("timeout_seconds", value.TimeoutSeconds);
+        writer.WriteNumber("api_calls_this_hour", value.ApiCallsThisHour);
+        writer.WriteNumber("api_calls_today", value.ApiCallsToday);
+        writer.WriteNumber("tokens_used_this_hour", value.TokensUsedThisHour);
+        writer.WriteNumber("tokens_used_today", value.TokensUsedToday);
+        writer.WriteNumber("cost_today_usd", value.CostTodayUsd);
+        writer.WriteNumber("cost_this_month_usd", value.CostThisMonthUsd);
+        if (value.ReportedExhausted is { } exhausted)
+        {
+            writer.WriteBoolean("exhausted", exhausted);
+        }
+        writer.WriteEndObject();
+    }
+
+    private static decimal? Number(JsonElement raw, string name)
+    {
+        if (!raw.TryGetProperty(name, out var value))
+        {
+            return null;
+        }
+        if (value.ValueKind == JsonValueKind.Number)
+        {
+            if (value.TryGetDecimal(out var d))
+            {
+                return d;
+            }
+            return value.TryGetDouble(out var big) && big > 0 ? decimal.MaxValue : null;
+        }
+        if (value.ValueKind == JsonValueKind.String
+            && decimal.TryParse(value.GetString()?.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+        return null;
+    }
+
+    private static long? Count(JsonElement raw, string name)
+    {
+        // The server reports counts and count limits as whole numbers; a fraction is rounded up, as it does.
+        return Number(raw, name) is { } n && n >= 0 ? (n >= long.MaxValue ? long.MaxValue : (long)Math.Ceiling(n)) : null;
+    }
+
+    private static double? Amount(JsonElement raw, string name) => Number(raw, name) is { } n && n >= 0 ? (double)n : null;
+
+    private static int? WholeSetting(JsonElement raw, string name)
+    {
+        return Number(raw, name) is { } n && n >= 1 && n <= int.MaxValue ? (int)Math.Truncate(n) : null;
+    }
+
+    private static long? Positive(long? value) => value is > 0 ? value : null;
+
+    private static double? Positive(double? value) => value is > 0 ? value : null;
+
+    private static int ClampToInt(long? value) => value is { } v ? (int)Math.Min(v, int.MaxValue) : 0;
 }
 
 /// <summary>
@@ -158,4 +353,11 @@ public sealed record RegisterAgentRequest
 public sealed record McpToken(string AccessToken, string? TokenType, int ExpiresIn, string? Scope)
 {
     public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("AccessToken = ").Append(ModelHelpers.Presence(AccessToken)).Append(", TokenType = ").Append(TokenType)
+            .Append(", ExpiresIn = ").Append(ExpiresIn).Append(", Scope = ").Append(Scope);
+        return true;
+    }
 }

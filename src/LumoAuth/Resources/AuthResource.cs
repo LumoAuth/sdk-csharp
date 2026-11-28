@@ -142,6 +142,9 @@ public sealed class AuthResource
     /// An RFC 8693 exchange: the primitive behind delegation and MCP token binding. The subject
     /// must still be an active principal: a deactivated or blocked user, or a suspended agent, gets
     /// <c>invalid_grant</c>. A JIT task token is never accepted as the subject.
+    /// <para>An agent that acts for a user sends its <see cref="TokenExchangeRequest.ActorToken"/>, which
+    /// authenticates it. A confidential application that exchanges a token of its own also authenticates
+    /// itself: set <see cref="TokenExchangeRequest.Client"/>.</para>
     /// </summary>
     public Task<TokenResponse> TokenExchangeAsync(TokenExchangeRequest request, CancellationToken cancellationToken = default)
     {
@@ -167,7 +170,9 @@ public sealed class AuthResource
         {
             form["scope"] = ModelHelpers.JoinScopes(request.Scopes);
         }
-        return TokenRequestAsync(form, cancellationToken);
+        var apiRequest = ApiRequest.Empty();
+        request.Client?.ApplyTo(form, apiRequest);
+        return TokenRequestAsync(form, cancellationToken, apiRequest);
     }
 
     /// <summary>Invalidates an access or refresh token. Revoking a refresh token also invalidates the tokens derived from it.</summary>
@@ -198,9 +203,9 @@ public sealed class AuthResource
                ?? throw new LumoAuthValidationException("the userinfo endpoint returned no body");
     }
 
-    private async Task<TokenResponse> TokenRequestAsync(Dictionary<string, string?> form, CancellationToken cancellationToken)
+    private async Task<TokenResponse> TokenRequestAsync(Dictionary<string, string?> form, CancellationToken cancellationToken, ApiRequest? request = null)
     {
-        var token = await _http.CallAsync<TokenResponse>(Routes.OAuthToken, null, ApiRequest.Empty().WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
+        var token = await _http.CallAsync<TokenResponse>(Routes.OAuthToken, null, (request ?? ApiRequest.Empty()).WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
         if (token is null || string.IsNullOrWhiteSpace(token.AccessToken))
         {
             throw new LumoAuthValidationException("the token endpoint returned no access_token");

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -48,6 +49,14 @@ public sealed record CodeExchangeRequest(string Code, string RedirectUri, string
 
     /// <summary>The PKCE verifier matching the challenge sent to the authorization endpoint.</summary>
     public string? CodeVerifier { get; init; }
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Code = ").Append(ModelHelpers.Presence(Code)).Append(", RedirectUri = ").Append(RedirectUri)
+            .Append(", ClientId = ").Append(ClientId).Append(", ClientSecret = ").Append(ModelHelpers.Presence(ClientSecret))
+            .Append(", CodeVerifier = ").Append(ModelHelpers.Presence(CodeVerifier));
+        return true;
+    }
 }
 
 /// <summary>A refresh-token grant.</summary>
@@ -58,6 +67,14 @@ public sealed record RefreshTokenRequest(string RefreshToken, string ClientId, s
 {
     /// <summary>Optionally narrows the refreshed token; must be a subset of the original grant.</summary>
     public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("RefreshToken = ").Append(ModelHelpers.Presence(RefreshToken)).Append(", ClientId = ").Append(ClientId)
+            .Append(", ClientSecret = ").Append(ModelHelpers.Presence(ClientSecret))
+            .Append(", Scopes = [").Append(string.Join(", ", Scopes ?? Array.Empty<string>())).Append(']');
+        return true;
+    }
 }
 
 /// <summary>A token revocation.</summary>
@@ -77,6 +94,13 @@ public sealed record RevokeRequest(string Token)
 
     public static RevokeRequest ForRefreshToken(string token, string? clientId, string? clientSecret)
         => new(token) { TokenTypeHint = HintRefreshToken, ClientId = clientId, ClientSecret = clientSecret };
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Token = ").Append(ModelHelpers.Presence(Token)).Append(", TokenTypeHint = ").Append(TokenTypeHint)
+            .Append(", ClientId = ").Append(ClientId).Append(", ClientSecret = ").Append(ModelHelpers.Presence(ClientSecret));
+        return true;
+    }
 }
 
 /// <summary>An RFC 8693 token exchange.</summary>
@@ -111,10 +135,29 @@ public sealed record TokenExchangeRequest(string SubjectToken)
 
     /// <summary>What <see cref="ActorToken"/> is; defaults to an access token.</summary>
     public string? ActorTokenType { get; init; }
+
+    /// <summary>
+    /// How the application authenticates at the token endpoint, for an exchange of a confidential application of
+    /// its own (the application must have token exchange turned on): <see cref="ClientAuthentication.SecretBasic"/>,
+    /// <see cref="ClientAuthentication.SecretPost"/> or <see cref="ClientAuthentication.PrivateKeyJwt"/>. Null for an
+    /// agent that acts with its <see cref="ActorToken"/>.
+    /// </summary>
+    public ClientAuthentication? Client { get; init; }
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("SubjectToken = ").Append(ModelHelpers.Presence(SubjectToken)).Append(", ActorToken = ").Append(ModelHelpers.Presence(ActorToken))
+            .Append(", Audience = ").Append(Audience).Append(", Resource = ").Append(Resource)
+            .Append(", Scopes = [").Append(string.Join(", ", Scopes ?? Array.Empty<string>())).Append(']')
+            .Append(", SubjectTokenType = ").Append(SubjectTokenType).Append(", ActorTokenType = ").Append(ActorTokenType)
+            .Append(", Client = ").Append(Client);
+        return true;
+    }
 }
 
 /// <summary>The consent redirect a user follows to let an agent act on their behalf.</summary>
-/// <param name="ClientId">the agent's OAuth client. Required.</param>
+/// <param name="ClientId">the client ID of the APPLICATION that the person signs in to. Required. LumoAuth refuses an agent's
+/// <c>agt_…</c> ID here; <c>DelegationChain</c> with a <c>ConsentApplication</c> builds the whole flow, with PKCE.</param>
 /// <param name="RedirectUri">where consent returns the user. Required.</param>
 public sealed record ConsentUrlRequest(string ClientId, string RedirectUri)
 {
@@ -146,6 +189,14 @@ public sealed record TokenResponse
 
     /// <summary>The granted scopes, split on whitespace.</summary>
     public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("AccessToken = ").Append(ModelHelpers.Presence(AccessToken)).Append(", RefreshToken = ").Append(ModelHelpers.Presence(RefreshToken))
+            .Append(", IdToken = ").Append(ModelHelpers.Presence(IdToken)).Append(", TokenType = ").Append(TokenType)
+            .Append(", ExpiresIn = ").Append(ExpiresIn).Append(", Scope = ").Append(Scope).Append(", IssuedTokenType = ").Append(IssuedTokenType);
+        return true;
+    }
 }
 
 /// <summary>

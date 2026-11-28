@@ -12,8 +12,11 @@ namespace LumoAuth.Resources;
 /// </summary>
 public sealed class DelegationResource
 {
-    /// <summary>The deepest delegation chain LumoAuth will issue tokens for (user → agent → sub-agent).</summary>
-    public const int MaxDelegationDepth = 3;
+    /// <summary>
+    /// The most actors that a delegated token may carry: LumoAuth refuses an exchange whose <c>act</c> chain would
+    /// nest more deeply (400 <c>invalid_request</c>, "Delegation chain too deep").
+    /// </summary>
+    public const int MaxDelegationDepth = 5;
 
     private readonly AuthResource _auth;
 

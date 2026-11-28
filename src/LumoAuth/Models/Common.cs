@@ -54,6 +54,13 @@ public static class ModelHelpers
             : scope.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
+    /// <summary>For <c>ToString()</c>: "present" or "absent", never the value of a secret.</summary>
+    public static string Presence(string? value) => string.IsNullOrEmpty(value) ? "absent" : "present";
+
+    /// <summary>For <c>ToString()</c>: the names of headers, without their values.</summary>
+    public static string HeaderNames(IEnumerable<KeyValuePair<string, string>>? headers)
+        => headers is null ? "[]" : "[" + string.Join(", ", headers.Select(h => h.Key)) + "]";
+
     /// <summary>Renders scopes for the wire.</summary>
     public static string JoinScopes(IEnumerable<string>? scopes) => scopes is null ? "" : string.Join(' ', scopes);
 
@@ -97,6 +104,39 @@ public sealed class LenientDateTimeOffsetConverter : JsonConverter<DateTimeOffse
         else
         {
             writer.WriteNullValue();
+        }
+    }
+}
+
+/// <summary>
+/// Reads an ID as text whether the server sends it as a JSON number or a string, so a numeric ID
+/// such as <c>81</c> reads as <c>"81"</c>. Writes the text as a JSON string.
+/// </summary>
+public sealed class IdAsStringConverter : JsonConverter<string?>
+{
+    public override bool HandleNull => true;
+
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        return reader.TokenType switch
+        {
+            JsonTokenType.Null => null,
+            JsonTokenType.String => reader.GetString(),
+            // The digits exactly as sent: no rounding through a floating-point type.
+            JsonTokenType.Number => System.Text.Encoding.UTF8.GetString(reader.HasValueSequence ? System.Buffers.BuffersExtensions.ToArray(reader.ValueSequence) : reader.ValueSpan.ToArray()),
+            _ => throw new JsonException($"an ID must be a string or a number, not {reader.TokenType}"),
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStringValue(value);
         }
     }
 }

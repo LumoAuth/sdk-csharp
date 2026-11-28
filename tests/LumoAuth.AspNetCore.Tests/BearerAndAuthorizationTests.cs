@@ -1,6 +1,8 @@
+using LumoAuth.AspNetCore.Authentication;
 using System.Net;
 using LumoAuth.AspNetCore.Authorization;
 using Xunit;
+using static LumoAuth.Tests.Support.FakeServer;
 
 namespace LumoAuth.AspNetCore.Tests;
 
@@ -53,6 +55,23 @@ public class BearerAndAuthorizationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
         using var member = await _app.GetAsync("/admin", "user-token");
         Assert.Equal(HttpStatusCode.Forbidden, member.StatusCode);
+    }
+
+    [Fact]
+    public async Task LumoAuthRoleIdentifiersAlsoGiveTheRoleSlug()
+    {
+        // UserInfo of a client with the JWT claim "User roles": the documented role identifiers.
+        _app.Server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "u2", roles = new[] { "ROLE_USER", "ROLE_TENANT_ROLE_ACCOUNT-MANAGER", "ROLE_TENANT_ROLE_ADMIN" } }));
+        using var me = await _app.GetAsync("/me", "any-token");
+        Assert.Equal("u2|ROLE_USER,ROLE_TENANT_ROLE_ACCOUNT-MANAGER,account-manager,ROLE_TENANT_ROLE_ADMIN,admin|||False", await me.Content.ReadAsStringAsync());
+        // [Authorize(Roles = "admin")] matches the role whose slug is admin.
+        using var admin = await _app.GetAsync("/admin", "any-token");
+        Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
+        Assert.Equal(new[] { "ROLE_TENANT_ROLE_EDITOR", "editor" }, LumoAuthRoles.ClaimValues("ROLE_TENANT_ROLE_EDITOR"));
+        Assert.Equal(new[] { "ROLE_USER" }, LumoAuthRoles.ClaimValues("ROLE_USER"));
+        Assert.Equal(new[] { "editor" }, LumoAuthRoles.ClaimValues("editor"));
+        Assert.Equal(new[] { "ROLE_TENANT_ROLE_" }, LumoAuthRoles.ClaimValues("ROLE_TENANT_ROLE_"));
+        Assert.Empty(LumoAuthRoles.ClaimValues(" "));
     }
 
     [Fact]

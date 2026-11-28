@@ -25,7 +25,7 @@ public sealed class TestApp : IAsyncDisposable
 
     public HttpClient Client { get; }
 
-    public TestApp(Dictionary<string, string?>? extraConfig = null, Action<WebApplicationBuilder>? configure = null, bool bearer = true, FakeServer? server = null)
+    public TestApp(Dictionary<string, string?>? extraConfig = null, Action<WebApplicationBuilder>? configure = null, bool bearer = true, FakeServer? server = null, Action<WebApplication>? endpoints = null)
     {
         Server = server ?? new FakeServer();
         StubServer();
@@ -64,6 +64,7 @@ public sealed class TestApp : IAsyncDisposable
         App.MapGet("/authz-abac/{id}", async (string id, ILumoAuthorization authz) => await authz.AbacAsync("document", "read", id) ? Results.Ok("abac") : Results.Forbid()).RequireAuthorization();
         App.MapGet("/principal", async (ILumoAuthorization authz) => { var p = await authz.GetPrincipalAsync(); return $"{p.Name}|{p.Options.UserId}"; }).RequireAuthorization();
         App.MapHealthChecks("/health");
+        endpoints?.Invoke(App);
         App.StartAsync().GetAwaiter().GetResult();
         Client = App.GetTestClient();
     }

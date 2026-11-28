@@ -270,7 +270,7 @@ public class CustomDomainTests
         {
             await jit.CreateTaskAsync();
         }
-        var chain = new DelegationChain(agent, "https://agent.example.com/callback");
+        var chain = new DelegationChain(agent, new LumoAuth.Models.ConsentApplication("app-client", "https://app.example.com/callback"));
         Assert.StartsWith(Domain + "/api/v1/oauth/authorize?", chain.ConsentUrl("s1", new[] { "documents:read" }));
 
         Assert.Equal(new[]

@@ -96,6 +96,84 @@ public class LumoAgentTests
     }
 
     [Fact]
+    public async Task ASpentBudgetOnTheServerRaisesTheBudgetErrorWhichIsStillARateLimit()
+    {
+        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(429, new { error = "budget_exceeded", error_description = "The agent's budget is used up." }).Header("Retry-After", "1800"));
+        var agent = _server.NewAgent();
+        var refused = await Assert.ThrowsAsync<LumoAuthBudgetExceededException>(() => agent.AskAsync("invoices:read"));
+        Assert.IsAssignableFrom<LumoAuthRateLimitException>(refused);
+        Assert.Equal(429, refused.StatusCode);
+        Assert.Equal("budget_exceeded", refused.Code);
+        Assert.Equal(TimeSpan.FromSeconds(1800), refused.RetryAfter);
+        Assert.Equal("budget_exceeded", refused.BodyField("error"));
+        Assert.Null(refused.Budget);
+
+        // Code that catches the rate-limit error keeps working.
+        var asRateLimit = await Assert.ThrowsAnyAsync<LumoAuthRateLimitException>(() => agent.AskAsync("invoices:read"));
+        Assert.IsType<LumoAuthBudgetExceededException>(asRateLimit);
+
+        // Any other 429 stays a plain rate-limit error.
+        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(429, new { error = "rate_limited" }));
+        var limited = await Assert.ThrowsAsync<LumoAuthRateLimitException>(() => agent.AskAsync("invoices:read"));
+        Assert.IsNotType<LumoAuthBudgetExceededException>(limited);
+
+        // The local check raises the same class, without a status.
+        var local = new LumoAuthBudgetExceededException(new AgentBudget { MaxTokensPerDay = 10, TokensUsedToday = 10 });
+        Assert.IsAssignableFrom<LumoAuthRateLimitException>(local);
+        Assert.Equal(0, local.StatusCode);
+        Assert.Equal(ErrorCodes.BudgetExceeded, local.Code);
+        Assert.Null(local.RetryAfter);
+    }
+
+    [Fact]
+    public async Task AskResultAndBudgetHaveEveryFieldThatTheServerSends()
+    {
+        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(new { allowed = false, action = "invoices:refund", context = new { }, reason = "Capability not granted", decided_by = "capability", audit_id = "au1" }));
+        var agent = _server.NewAgent();
+        Assert.Equal(AgentAskResult.DecidedByCapability, (await agent.AskAsync("invoices:refund")).DecidedBy);
+
+        // UserInfo budget_policy as AgentUsageService::describeBudget() builds it.
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json("""
+            {"sub":"agent_ag","agent_id":"ag","budget_policy":{
+              "max_steps":25,"timeout_seconds":"120",
+              "max_api_calls_per_hour":500,"max_api_calls_per_day":5000,"max_tokens_per_hour":20000,"max_tokens_per_day":5000000000,
+              "max_cost_per_day_usd":5.5,"max_cost_per_month_usd":50,"hard_limit":4,
+              "api_calls_this_hour":12,"api_calls_today":40,"tokens_used_this_hour":20000,"tokens_used_today":3000000000,
+              "cost_today_usd":1.25,"cost_this_month_usd":10.5}}
+            """));
+        var budget = await agent.BudgetAsync();
+        Assert.Equal(500, budget.MaxApiCallsPerHour);
+        Assert.Equal(5000, budget.MaxApiCallsPerDay);
+        Assert.Equal(20000, budget.MaxTokensPerHour);
+        // A value beyond the int range does not break the decoding: it reads as int.MaxValue, and Raw keeps the exact number.
+        Assert.Equal(int.MaxValue, budget.MaxTokensPerDay);
+        Assert.Equal(5_000_000_000, budget.Raw.GetProperty("max_tokens_per_day").GetInt64());
+        Assert.Equal(5.5, budget.MaxCostPerDayUsd);
+        Assert.Equal(50.0, budget.MaxCostPerMonthUsd);
+        Assert.Equal(4.0, budget.HardLimitUsd);
+        Assert.Equal(12, budget.ApiCallsThisHour);
+        Assert.Equal(40, budget.ApiCallsToday);
+        Assert.Equal(20000, budget.TokensUsedThisHour);
+        Assert.Equal(int.MaxValue, budget.TokensUsedToday);
+        Assert.Equal(1.25, budget.CostTodayUsd);
+        Assert.Equal(10.5, budget.CostThisMonthUsd);
+        Assert.Equal(25, budget.MaxSteps);
+        Assert.Equal(120, budget.TimeoutSeconds);
+        Assert.Null(budget.ReportedExhausted);
+        // Without the server's verdict every limit counts: the hourly token limit is reached here.
+        Assert.True(budget.Exhausted);
+        Assert.Equal(25, budget.Raw.GetProperty("max_steps").GetInt32());
+        await Assert.ThrowsAsync<LumoAuthBudgetExceededException>(() => agent.CheckBudgetAsync());
+
+        _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent_ag", budget_policy = new { max_cost_per_month_usd = 50, cost_this_month_usd = 49.99, api_calls_today = 3, max_steps = "many" } }));
+        var roomy = (await agent.InfoAsync(refresh: true)).BudgetPolicy!;
+        Assert.Null(roomy.MaxApiCallsPerHour);
+        Assert.Equal(0, roomy.MaxTokensPerDay);
+        Assert.Null(roomy.MaxSteps);
+        Assert.False(roomy.Exhausted);
+    }
+
+    [Fact]
     public async Task CapabilityAndBudgetGuards()
     {
         _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "web:search" }, budget_policy = new { max_tokens_per_day = 100, tokens_used_today = 100 } }));
@@ -105,7 +183,7 @@ public class LumoAgentTests
         Assert.Equal(0, denied.StatusCode);
         Assert.Equal(ErrorCodes.PermissionDenied, denied.Code);
         var budget = await Assert.ThrowsAsync<LumoAuthBudgetExceededException>(() => agent.CheckBudgetAsync());
-        Assert.Equal(100, budget.Budget.MaxTokensPerDay);
+        Assert.Equal(100, budget.Budget!.MaxTokensPerDay);
         // Info is cached: one token request plus one userinfo request.
         Assert.Equal(2, _server.Requests.Count);
         await agent.InfoAsync(refresh: true);

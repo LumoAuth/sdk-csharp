@@ -34,6 +34,17 @@ public sealed record AAuthTokenResponse
 
     internal static AAuthTokenResponse Consent(string? requestToken, string? authorizationUri, int expiresIn)
         => new() { AuthorizationRequired = true, RequestToken = requestToken, AuthorizationUri = authorizationUri, ExpiresIn = expiresIn };
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("RequestType = ").Append(RequestType).Append(", AuthToken = ").Append(Models.ModelHelpers.Presence(AuthToken))
+            .Append(", ExpiresIn = ").Append(ExpiresIn).Append(", TokenType = ").Append(TokenType)
+            .Append(", RefreshToken = ").Append(Models.ModelHelpers.Presence(RefreshToken))
+            .Append(", AuthorizationRequired = ").Append(AuthorizationRequired)
+            .Append(", RequestToken = ").Append(Models.ModelHelpers.Presence(RequestToken))
+            .Append(", AuthorizationUri = ").Append(AuthorizationUri);
+        return true;
+    }
 }
 
 /// <summary>An AAuth authorization server's discovery document.</summary>

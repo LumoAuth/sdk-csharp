@@ -34,6 +34,15 @@ public sealed record SignOptions
     public string? Nonce { get; init; }
 
     public static SignOptions ForBody(byte[]? body) => new() { Body = body };
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Body = ").Append(Body is null ? "absent" : Body.Length + " bytes").Append(", ContentType = ").Append(ContentType)
+            .Append(", AgentToken = ").Append(Models.ModelHelpers.Presence(AgentToken))
+            .Append(", Authorization = ").Append(Models.ModelHelpers.Presence(Authorization))
+            .Append(", SignatureKey = ").Append(SignatureKey).Append(", Created = ").Append(Created).Append(", Nonce = ").Append(Nonce);
+        return true;
+    }
 }
 
 /// <summary>

@@ -58,10 +58,15 @@ public sealed record AbacCheck(string ResourceType, string Action, string? Resou
 }
 
 /// <summary>A policy that contributed to an ABAC decision. <see cref="Effect"/> is "allow" or "deny".</summary>
-/// <remarks>Callers without the <c>policies.view</c> permission receive only <see cref="Id"/> and <see cref="Name"/>.</remarks>
+/// <remarks>
+/// Callers without the <c>policies.view</c> permission receive only <see cref="Id"/> and <see cref="Name"/>,
+/// so <see cref="Effect"/> and <see cref="Priority"/> are null for them. The full policy is in the decision's
+/// <see cref="AbacDecision.Raw"/>.
+/// </remarks>
 public sealed record AbacMatchedPolicy
 {
-    [JsonPropertyName("id")] public string? Id { get; init; }
+    /// <summary>The policy's ID as text. The server sends a number, such as <c>81</c>, which reads as <c>"81"</c>.</summary>
+    [JsonPropertyName("id"), JsonConverter(typeof(IdAsStringConverter))] public string? Id { get; init; }
     [JsonPropertyName("name")] public string? Name { get; init; }
     [JsonPropertyName("effect")] public string? Effect { get; init; }
     [JsonPropertyName("priority")] public int? Priority { get; init; }
@@ -86,10 +91,11 @@ public sealed record AbacDecision : IRawPayload<AbacDecision>
     public AbacDecision WithRaw(JsonElement raw) => this with { Raw = raw };
 }
 
-/// <summary>An attribute the organization has defined.</summary>
+/// <summary>An attribute the organization has defined, or a built-in one that LumoAuth provides.</summary>
 public sealed record AbacAttributeDefinition
 {
-    [JsonPropertyName("id")] public string? Id { get; init; }
+    /// <summary>The definition's ID as text. The server sends a number, such as <c>7</c>, which reads as <c>"7"</c>.</summary>
+    [JsonPropertyName("id"), JsonConverter(typeof(IdAsStringConverter))] public string? Id { get; init; }
     [JsonPropertyName("name")] public string? Name { get; init; }
     [JsonPropertyName("slug")] public string? Slug { get; init; }
     [JsonPropertyName("description")] public string? Description { get; init; }
@@ -98,6 +104,17 @@ public sealed record AbacAttributeDefinition
     /// <summary>string | number | boolean | array | date</summary>
     [JsonPropertyName("dataType")] public string? DataType { get; init; }
     [JsonPropertyName("validationRules")] public IReadOnlyDictionary<string, JsonElement> ValidationRules { get; init; } = new Dictionary<string, JsonElement>();
+    /// <summary>The value that the attribute has when none is stored (<see cref="JsonValueKind.Undefined"/> or <c>Null</c> when there is none).</summary>
+    [JsonPropertyName("defaultValue")] public JsonElement DefaultValue { get; init; }
+    [JsonPropertyName("isRequired")] public bool IsRequired { get; init; }
+    [JsonPropertyName("isSystem")] public bool IsSystem { get; init; }
+    /// <summary>True for a definition that LumoAuth provides to every organization: it can be read, but not changed or deleted.</summary>
+    [JsonPropertyName("builtIn")] public bool BuiltIn { get; init; }
+    [JsonPropertyName("createdAt")] public DateTimeOffset? CreatedAt { get; init; }
+    [JsonPropertyName("updatedAt")] public DateTimeOffset? UpdatedAt { get; init; }
+
+    /// <summary>Always false: LumoAuth does not send an <c>isActive</c> member for attribute definitions.</summary>
+    [Obsolete("LumoAuth does not send isActive for attribute definitions, so this is always false. Every listed definition can be used.")]
     [JsonPropertyName("isActive")] public bool IsActive { get; init; }
 }
 

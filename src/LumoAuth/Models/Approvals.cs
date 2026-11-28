@@ -154,4 +154,14 @@ public sealed record ApprovalResult
 
     /// <summary>True when the prompt reached no device and an email notice went out instead; never an approval.</summary>
     public bool IsEmailFallbackSent => Status == StatusEmailFallbackSent;
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Status = ").Append(Status).Append(", Message = ").Append(Message)
+            .Append(", Token = ").Append(ModelHelpers.Presence(Token)).Append(", TaskId = ").Append(TaskId)
+            .Append(", Impact = ").Append(Impact).Append(", Reason = ").Append(Reason)
+            .Append(", ExpiresAt = ").Append(ExpiresAt).Append(", RespondedAt = ").Append(RespondedAt)
+            .Append(", ApprovedBy = ").Append(ApprovedBy);
+        return true;
+    }
 }

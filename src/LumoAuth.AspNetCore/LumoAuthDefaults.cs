@@ -27,7 +27,7 @@ public static class LumoAuthDefaults
     /// <summary>The claim type carrying the agent ID of an agent principal.</summary>
     public const string AgentIdClaimType = "agent_id";
 
-    /// <summary>The claim type for roles; <c>[Authorize(Roles = "admin")]</c> reads it.</summary>
+    /// <summary>The claim type for roles; <c>[Authorize(Roles = "account-manager")]</c> reads it (see <see cref="Authentication.LumoAuthRoles"/>).</summary>
     public const string RoleClaimType = "roles";
 
     /// <summary>The claim type for the principal's name: the LumoAuth subject.</summary>
