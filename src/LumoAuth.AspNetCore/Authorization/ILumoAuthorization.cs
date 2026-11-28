@@ -172,9 +172,12 @@ public sealed class LumoAuthorization : ILumoAuthorization
                    ?? user.Identity.Name
                    ?? throw new LumoAuthPrincipalException("the authenticated principal has no sub claim");
         string? token = null;
+        var session = context.RequestServices?.GetService(typeof(Authentication.LumoAuthSessionTokens)) as Authentication.LumoAuthSessionTokens;
         try
         {
-            token = await context.GetTokenAsync("access_token").ConfigureAwait(false);
+            // The session's token, renewed when it is about to expire; else whatever the default scheme saved.
+            token = session is not null ? await session.GetAccessTokenAsync(context.RequestAborted).ConfigureAwait(false) : null;
+            token ??= await context.GetTokenAsync("access_token").ConfigureAwait(false);
         }
         catch (InvalidOperationException)
         {
@@ -182,7 +185,7 @@ public sealed class LumoAuthorization : ILumoAuthorization
         }
         return string.IsNullOrEmpty(token)
             ? new LumoAuthPrincipal(name, lumo, SubjectOptions(name), IncomingBearerToken(context.Request))
-            : new LumoAuthPrincipal(name, lumo.WithAccessToken(token), CheckOptions.None, token);
+            : new LumoAuthPrincipal(name, session?.Dpop is { } dpop ? lumo.WithAccessToken(token, dpop) : lumo.WithAccessToken(token), CheckOptions.None, token);
     }
 
     /// <summary>The token of an incoming <c>Authorization: Bearer</c> header, or null.</summary>

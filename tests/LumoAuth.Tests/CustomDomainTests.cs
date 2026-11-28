@@ -63,7 +63,7 @@ public class CustomDomainTests
         foreach (var entry in routes.EnumerateArray())
         {
             var name = entry.GetProperty("route").GetString()!;
-            if (missing.Contains(name))
+            if (missing.Contains(name) && !Routes.All.ContainsKey(name))
             {
                 continue;
             }

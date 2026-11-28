@@ -80,6 +80,18 @@ public sealed class LumoAuthOptions
     /// </summary>
     public bool CredentialOptional { get; set; }
 
+    /// <summary>
+    /// A DPoP proof signer (RFC 9449), for example <c>DpopProofSigner.Generate()</c>. With it, the bearer token of
+    /// <see cref="AccessToken"/> or <see cref="TokenProvider"/> is treated as DPoP-bound: it travels as
+    /// <c>Authorization: DPoP &lt;token&gt;</c> with a proof, and the token-endpoint calls of <c>lumo.Auth</c> (code exchange,
+    /// refresh, client credentials, token exchange, device and CIBA polling, PAR) carry a proof, so the tokens they return
+    /// are bound to the key. A <c>use_dpop_nonce</c> answer is retried once with the server's nonce. Not bound from configuration.
+    /// </summary>
+    public Jose.IDpopProofProvider? Dpop { get; set; }
+
+    /// <summary>The <c>token_type</c> of the current bearer token, for <see cref="Dpop"/> (null: DPoP-bound). Set by <see cref="LumoAgent"/>.</summary>
+    internal Func<string?>? BearerTokenType { get; set; }
+
     /// <summary>A copy of these options; the client keeps one so later edits to the original do not leak in.</summary>
     public LumoAuthOptions Clone()
     {
@@ -99,6 +111,8 @@ public sealed class LumoAuthOptions
             DefaultHeaders = new Dictionary<string, string>(DefaultHeaders, StringComparer.OrdinalIgnoreCase),
             UserAgent = UserAgent,
             CredentialOptional = CredentialOptional,
+            Dpop = Dpop,
+            BearerTokenType = BearerTokenType,
         };
     }
 
@@ -133,6 +147,8 @@ public sealed class LumoAuthOptions
             UserAgent)
         {
             CustomDomain = FirstNonBlank(CustomDomain, Env(EnvCustomDomain)),
+            Dpop = Dpop,
+            BearerTokenType = BearerTokenType,
         };
     }
 }

@@ -34,6 +34,18 @@ public sealed record AuthorizationUrlRequest(string ClientId, string RedirectUri
     /// <summary>"offline" requests a refresh token.</summary>
     public string? AccessType { get; init; }
 
+    /// <summary>
+    /// The response mode, for example <c>jwt</c> or <c>query.jwt</c> for a signed response (JARM): the callback then carries
+    /// one <c>response</c> parameter, which <c>VerifyAuthorizationResponseAsync</c> checks.
+    /// </summary>
+    public string? ResponseMode { get; init; }
+
+    /// <summary>The OpenID Connect <c>nonce</c>, echoed in the ID token.</summary>
+    public string? Nonce { get; init; }
+
+    /// <summary>The RFC 8707 resource indicator of the API that the token is for.</summary>
+    public string? Resource { get; init; }
+
     /// <summary>Arbitrary extra query parameters.</summary>
     public IReadOnlyDictionary<string, string> Extra { get; init; } = new Dictionary<string, string>();
 }
@@ -50,11 +62,18 @@ public sealed record CodeExchangeRequest(string Code, string RedirectUri, string
     /// <summary>The PKCE verifier matching the challenge sent to the authorization endpoint.</summary>
     public string? CodeVerifier { get; init; }
 
+    /// <summary>
+    /// How the application authenticates, instead of <see cref="ClientSecret"/> in the form: for example
+    /// <see cref="ClientAuthentication.PrivateKeyJwt(string, Jose.ClientAssertionSigner, string?)"/> or
+    /// <see cref="ClientAuthentication.SecretBasic"/>. Its client ID must be <see cref="ClientId"/>.
+    /// </summary>
+    public ClientAuthentication? Client { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("Code = ").Append(ModelHelpers.Presence(Code)).Append(", RedirectUri = ").Append(RedirectUri)
             .Append(", ClientId = ").Append(ClientId).Append(", ClientSecret = ").Append(ModelHelpers.Presence(ClientSecret))
-            .Append(", CodeVerifier = ").Append(ModelHelpers.Presence(CodeVerifier));
+            .Append(", CodeVerifier = ").Append(ModelHelpers.Presence(CodeVerifier)).Append(", Client = ").Append(Client);
         return true;
     }
 }
@@ -68,11 +87,14 @@ public sealed record RefreshTokenRequest(string RefreshToken, string ClientId, s
     /// <summary>Optionally narrows the refreshed token; must be a subset of the original grant.</summary>
     public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
 
+    /// <summary>How the application authenticates, instead of <see cref="ClientSecret"/> in the form. Its client ID must be <see cref="ClientId"/>.</summary>
+    public ClientAuthentication? Client { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("RefreshToken = ").Append(ModelHelpers.Presence(RefreshToken)).Append(", ClientId = ").Append(ClientId)
             .Append(", ClientSecret = ").Append(ModelHelpers.Presence(ClientSecret))
-            .Append(", Scopes = [").Append(string.Join(", ", Scopes ?? Array.Empty<string>())).Append(']');
+            .Append(", Scopes = [").Append(string.Join(", ", Scopes ?? Array.Empty<string>())).Append("], Client = ").Append(Client);
         return true;
     }
 }
@@ -139,7 +161,7 @@ public sealed record TokenExchangeRequest(string SubjectToken)
     /// <summary>
     /// How the application authenticates at the token endpoint, for an exchange of a confidential application of
     /// its own (the application must have token exchange turned on): <see cref="ClientAuthentication.SecretBasic"/>,
-    /// <see cref="ClientAuthentication.SecretPost"/> or <see cref="ClientAuthentication.PrivateKeyJwt"/>. Null for an
+    /// <see cref="ClientAuthentication.SecretPost"/> or <c>ClientAuthentication.PrivateKeyJwt</c>. Null for an
     /// agent that acts with its <see cref="ActorToken"/>.
     /// </summary>
     public ClientAuthentication? Client { get; init; }

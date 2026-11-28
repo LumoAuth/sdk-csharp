@@ -2,6 +2,87 @@
 
 ## Unreleased
 
+- **New:** device authorization grant (RFC 8628): `lumo.Auth.DeviceAuthorizationAsync` and
+  `PollDeviceTokenAsync`. Polling waits the server's interval (5 seconds by default), adds 5 seconds
+  on `slow_down`, keeps polling on `authorization_pending` and stops at the deadline; `access_denied`
+  raises `LumoAuthApprovalDeniedException` and `expired_token` (or the deadline)
+  `LumoAuthApprovalTimeoutException`, both with the new `OAuthError`. New `TokenPollOptions`
+  (`Interval`, `ExpiresIn`, `ClientId`, `Client`, `TimeProvider`).
+- **New:** pushed authorization requests (RFC 9126): `PushAuthorizationRequestAsync` (the parameters,
+  or a signed request object) and `AuthorizationUrl(clientId, requestUri)`. A DPoP signer binds the
+  code to its key.
+- **New (`LumoAuth.AspNetCore`):** `LumoAuth:Login:UsePushedAuthorization`. With the OpenID Connect
+  handler of ASP.NET Core 9 and newer it sets the handler's `PushedAuthorizationBehavior` to
+  `Require`; with the ASP.NET Core 8 handler the integration pushes the request itself. Either way the
+  browser carries only `client_id` and `request_uri`.
+- **New (`LumoAuth.AspNetCore`):** FAPI 2 sign-in end to end. `LumoAuth:Login:PrivateKey`, `KeyId` and
+  `SigningAlgorithm` (or `ClientAssertionSigner`) give `private_key_jwt` on the pushed request, the code
+  exchange and every refresh, with a new assertion each; `UseSignedRequestObject` pushes a signed request
+  object; `ResponseMode = "jwt"` (or `query.jwt`, `form_post.jwt`) makes the integration verify the signed
+  answer (JARM) before the code is used and refuse an unsigned one; `UseDpop` (and `DpopPrivateKey`)
+  binds the tokens with DPoP proofs on PAR, the code exchange, the refresh and UserInfo. An `iss` answer
+  parameter must name the organization's issuer (RFC 9207). New `LumoAuthSessionTokens` (renews the
+  session's token with the same client authentication and DPoP key, and keeps the ID token, so the
+  sign-out keeps `id_token_hint`) and `IHttpClientBuilder.AddLumoAuthUserToken()`; `ILumoAuthorization`
+  uses the same token. On ASP.NET Core 8 the pushed request is sent in the redirect event, so it works
+  with `AuthenticationMethod = FormPost` too, and the redirect carries only `client_id` and
+  `request_uri`; with pushed requests the handler's telemetry parameters are off. New
+  `ServerSideStateDataFormat.ReserveForPushedRequest` and `LumoAuthClient.WithAccessToken(token, dpop)`.
+- **New:** OpenID CIBA for an application (poll mode): `BackchannelAuthorizeAsync` and
+  `PollBackchannelTokenAsync` (grant `urn:openid:params:grant-type:ciba`, the polling rules of the
+  device grant).
+- **New:** token introspection (RFC 7662): `IntrospectAsync(token, client)`; `Active == false` is a
+  result. New `TokenIntrospection` (`Aud` reads a string or a list).
+- **New:** dynamic client registration (RFC 7591) and its read (RFC 7592): `RegisterClientAsync`
+  (with an initial access token, or the client's own credential) and `GetClientConfigurationAsync`.
+  New `ClientMetadata` and `ClientRegistration` (the secret and the registration access token never
+  print).
+- **New:** signed request objects (JAR, RFC 9101): `CreateRequestObject` (`typ: oauth-authz-req+jwt`,
+  `iss`, `aud`, `iat`, `nbf`, `exp` at most 10 minutes later, `jti`). Signed authorization responses
+  (JARM): `VerifyAuthorizationResponseAsync` checks the signature against the issuer's keys, `iss`,
+  `aud`, `exp` and the state. `AuthorizationUrlRequest` gains `ResponseMode`, `Nonce` and `Resource`.
+- **New:** client authentication with a key or an attestation. `ClientAuthentication.PrivateKeyJwt(clientId,
+  ClientAssertionSigner)`, `ClientAuthentication.Attestation(attestation, instanceKey)` (the two
+  `OAuth-Client-Attestation` headers, a new proof with `exp` for each attempt, `client_id` in the
+  body), `ClientAuthentication.PublicClient(clientId)`, `ClientCredentialsAsync(ClientAuthentication)`,
+  `Client` on `CodeExchangeRequest` and `RefreshTokenRequest`, and `lumo.Auth.ClientAttestationHeaders`.
+  An assertion and an attestation proof are signed again for the retry after `use_dpop_nonce`.
+- **New:** JOSE signers on the platform crypto (`LumoAuth.Jose`): `JwtSigningKey` (ES256, ES384,
+  ES512, EdDSA, RS256 to RS512, PS256 to PS512; PEM in PKCS#8, SEC 1 or PKCS#1), `ClientAssertionSigner`
+  (`private_key_jwt`, `typ: client-authentication+jwt`), `DpopProofSigner` (RFC 9449, nonce memory
+  per origin) and `Jws`. No new dependency.
+- **New:** `LumoAgent` authenticates with a private key (`LumoAgentOptions.PrivateKey`, `KeyId`,
+  `ClientAssertionSigner`, `Issuer`; `AGENT_PRIVATE_KEY`, `AGENT_KEY_ID`) and binds its tokens to a
+  DPoP key (`LumoAgentOptions.Dpop`, `TokenType`); `CreateClientAssertion()`. For a private key
+  agent `ClientSecret` is empty, and a leftover `AGENT_CLIENT_SECRET` is not read.
+- **New:** `LumoAuthOptions.Dpop`: the bearer token travels as `Authorization: DPoP` with a proof,
+  the token calls of `lumo.Auth` carry a proof, and a `use_dpop_nonce` answer is retried once.
+  `lumo.Mcp.TokenDetailedAsync` gets a DPoP-bound token when the client has a signer.
+- **New:** token vault for agents: `Agents.ListConnectionsAsync` and `GetConnectionTokenAsync`
+  (also on `LumoAgent`), with `AgentConnections`, `AgentConnection` and `ConnectionToken`.
+- **New:** `traceparent` on `AskAsync`, `IsAllowedAsync` and `AuthorizeMcpToolAsync`
+  (`AgentCallOptions.Traceparent`; a malformed value is refused before any request).
+- **New:** workload attestation: `Agents.AttestAsync(WorkloadAttestationRequest)` (no client
+  credential, optional `Scopes`, DPoP with one nonce retry). The route `agents.attest` is now in the
+  registry.
+- **New:** local verification of access tokens (`LumoAuth.Tokens.AccessTokenVerifier`: `at+jwt`, the
+  issuer's keys from discovery, `iss`, `aud`, `exp`/`nbf`, `token_use=test` refused, and the DPoP
+  proof of a bound token with a replay cache), JIT tokens (`JitTokenVerifier`, the rules of the other
+  SDKs) and the issuer's keys (`IssuerKeySet`). Refusals are the new `LumoAuthTokenException` (a
+  `LumoAuthValidationException`) with `Reason` and `OAuthError`.
+- **New:** `LumoAuth.Mcp.McpAuthHandler`, a `DelegatingHandler` for the official MCP SDK for .NET
+  (`ModelContextProtocol`): it adds the agent's MCP token, renews it, signs DPoP proofs for a bound
+  token, and after a 401 that names `resource_metadata` reads that document once from the server's
+  own origin and gets a new token only when the document names the same resource.
+- **Changed:** a body code now chooses the exception class whatever the status, as the contract's
+  `body_code_map` says: `invalid_client` gives `LumoAuthAuthenticationException` (also on 400),
+  `unauthorized_client` and `access_denied` give `LumoAuthPermissionDeniedException` (also on 400,
+  and on 401 for `access_denied`). Code that caught `LumoAuthApiException` keeps working.
+- **Changed:** `Routes.cs` has the 56 routes of the contract (new: `oauth.deviceAuthorization`,
+  `oauth.par`, `oauth.backchannelAuthorize`, `oauth.introspect`, `oauth.registerClient`,
+  `oauth.getClientConfiguration`, `agents.listConnections`, `agents.getConnectionToken`,
+  `agents.attest`).
+
 - **Fixed:** `ToString()` of the types that hold a credential no longer prints it. A record prints
   every member, so a log line or an exception message with a request, a token answer or a key pair
   carried its secrets. `CodeExchangeRequest`, `RefreshTokenRequest`, `RevokeRequest`,

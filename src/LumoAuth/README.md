@@ -3,8 +3,9 @@
 The official [LumoAuth](https://lumoauth.dev) SDK for .NET 8 and newer. It lets .NET code ask whether a user or an AI agent may do something, and act on the answer:
 
 - **Authorization checks:** role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC).
-- **Sign-in:** OAuth 2.1 and OpenID Connect, including an authorization-code flow with PKCE.
-- **AI agents:** capabilities, budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens, MCP tool checks and AAuth request signing.
+- **Sign-in:** OAuth 2.1 and OpenID Connect, including an authorization-code flow with PKCE, pushed and signed requests (PAR, JAR, JARM), the device grant, CIBA, introspection, client registration, and client authentication with a key (`private_key_jwt`) or an attestation.
+- **AI agents:** capabilities, budgets, human approvals, Just-in-Time (JIT) permissions, delegation, the token vault, workload attestation, MCP tokens (with a handler for the official MCP SDK), MCP tool checks, DPoP-bound tokens and AAuth request signing.
+- **Resource servers:** local verification of access tokens (`at+jwt`, with DPoP) and of JIT tokens.
 
 Every call is `async` and accepts a `CancellationToken`. Every failure is an exception that you can catch by type.
 
@@ -14,7 +15,7 @@ Every call is `async` and accepts a `CancellationToken`. Every failure is an exc
 dotnet add package LumoAuth
 ```
 
-The package targets .NET 8. Its only dependency is `BouncyCastle.Cryptography`, which is used for Ed25519 keys.
+The package targets .NET 8. Its only dependency is `BouncyCastle.Cryptography`, which is used for Ed25519 keys. RSA and EC keys use the base class library.
 
 ## Quick start
 
@@ -54,6 +55,7 @@ ApprovalResult ok = await agent.Approvals.RequireAsync(new ApprovalRequest
 | `LUMOAUTH_API_KEY` | `ApiKey` | Organization API key, sent as `X-API-Key` | none |
 | `AGENT_CLIENT_ID` | `LumoAgentOptions.ClientId` | Agent OAuth client ID | none |
 | `AGENT_CLIENT_SECRET` | `LumoAgentOptions.ClientSecret` | Agent OAuth client secret | none |
+| `AGENT_PRIVATE_KEY`, `AGENT_KEY_ID` | `LumoAgentOptions.PrivateKey`, `KeyId` | The PEM private key and key ID of a private key JWT agent, instead of a secret | none |
 
 A user access token goes in `AccessToken` or `TokenProvider`, or you can call `lumo.WithAccessToken(token)`. Organization API keys work only on the admin API, client registration and the permission and Zanzibar checks. The ABAC routes need a user access token. Some calls also need an OAuth scope on that token, for example `authz:read` to list permissions or `abac:read` for ABAC.
 
@@ -69,6 +71,9 @@ A user access token goes in `AccessToken` or `TokenProvider`, or you can call `l
 | `DelegationChain` | `LumoAuth` | Lets an agent act on behalf of a user. |
 | `AuthorizationCodeFlow` | `LumoAuth.Web` | Signs users in with the authorization-code flow and PKCE. |
 | `AAuthClient`, `AAuthVerifier`, `JwksCache` | `LumoAuth.AAuth` | Agent request signing and token verification. |
+| `JwtSigningKey`, `ClientAssertionSigner`, `DpopProofSigner` | `LumoAuth.Jose` | Signing keys, `private_key_jwt` assertions and DPoP proofs. |
+| `AccessTokenVerifier`, `JitTokenVerifier` | `LumoAuth.Tokens` | Local verification of access tokens and JIT tokens. |
+| `McpAuthHandler` | `LumoAuth.Mcp` | A `DelegatingHandler` that puts the agent's MCP token (and DPoP proofs) on the requests of the official MCP SDK. |
 | `LumoAuthException` and subclasses | `LumoAuth.Errors` | The error types. A 403 caused by a missing scope lists the scopes in `RequiredScopes`. |
 
 Building an ASP.NET Core app? Add the **LumoAuth.AspNetCore** package for configuration binding, authentication schemes, `[RequirePermission]` and a health check.

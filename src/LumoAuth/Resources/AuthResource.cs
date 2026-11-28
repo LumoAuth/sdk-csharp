@@ -1,16 +1,28 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using LumoAuth.Errors;
 using LumoAuth.Internal;
+using LumoAuth.Jose;
 using LumoAuth.Models;
+using LumoAuth.Tokens;
 
 namespace LumoAuth.Resources;
 
 /// <summary>
-/// The org-scoped OAuth 2.1 endpoints: authorize, token, userinfo, revoke. Token-endpoint grants
-/// authenticate through the form body and never carry the client's default credential.
+/// The org-scoped OAuth 2.1 and OpenID Connect endpoints: authorize (also with pushed and signed requests), token
+/// (code, refresh, client credentials, token exchange, device and CIBA polling), device authorization, CIBA,
+/// introspection, revocation, dynamic client registration and UserInfo. Token-endpoint calls authenticate with the
+/// form body or a <see cref="ClientAuthentication"/> and never carry the client's default credential. With a DPoP
+/// signer in the options, they carry a proof, so the tokens are bound to its key.
 /// </summary>
 public sealed class AuthResource
 {
     public const string GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange";
+    /// <summary>RFC 8628 device authorization grant.</summary>
+    public const string GrantTypeDeviceCode = "urn:ietf:params:oauth:grant-type:device_code";
+    /// <summary>OpenID CIBA grant.</summary>
+    public const string GrantTypeCiba = "urn:openid:params:grant-type:ciba";
     /// <summary>RFC 8693 token type: an opaque or at+jwt access token issued by the organization (the default).</summary>
     public const string TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token";
     /// <summary>RFC 8693 token type: an at+jwt access token, or an external workload identity token presented by a registered agent.</summary>
@@ -23,57 +35,198 @@ public sealed class AuthResource
     /// </summary>
     public const string TokenTypeRefreshToken = "urn:ietf:params:oauth:token-type:refresh_token";
 
+    /// <summary>The <c>typ</c> of a signed request object (RFC 9101).</summary>
+    public const string RequestObjectTyp = "oauth-authz-req+jwt";
+
+    /// <summary>The longest lifetime of a request object that <see cref="CreateRequestObject"/> signs.</summary>
+    public static readonly TimeSpan MaxRequestObjectLifetime = TimeSpan.FromMinutes(10);
+
+    /// <summary>What RFC 8628 §3.5 adds to the interval on <c>slow_down</c>.</summary>
+    public static readonly TimeSpan SlowDownIncrement = TimeSpan.FromSeconds(5);
+
     private readonly HttpTransport _http;
+    private IssuerKeySet? _keys;
 
     public AuthResource(HttpTransport http)
     {
         _http = http;
     }
 
+    // ── Authorization URLs ─────────────────────────────────────────────
+
     /// <summary>The URL to redirect a user to in order to start the authorization-code flow.</summary>
     public string AuthorizationUrl(AuthorizationUrlRequest request)
     {
-        ArgumentNullException.ThrowIfNull(request);
-        if (string.IsNullOrWhiteSpace(request.ClientId))
+        var route = _http.Resolve(Routes.OAuthAuthorize);
+        return _http.BaseUrl + route.Path + "?" + HttpTransport.FormEncode(AuthorizationParameters(request));
+    }
+
+    /// <summary>
+    /// The authorization URL for a pushed request (RFC 9126 §4): only <c>client_id</c> and the <c>request_uri</c> that
+    /// <see cref="PushAuthorizationRequestAsync(AuthorizationUrlRequest, ClientAuthentication?, CancellationToken)"/> returned.
+    /// </summary>
+    public string AuthorizationUrl(string clientId, string requestUri)
+    {
+        if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(requestUri))
         {
-            throw new LumoAuthValidationException("clientId is required to build an authorization URL");
-        }
-        if (string.IsNullOrWhiteSpace(request.RedirectUri))
-        {
-            throw new LumoAuthValidationException("redirectUri is required to build an authorization URL");
+            throw new LumoAuthValidationException("clientId and requestUri are required to build an authorization URL for a pushed request");
         }
         var route = _http.Resolve(Routes.OAuthAuthorize);
-        var query = new List<KeyValuePair<string, string?>>
+        return _http.BaseUrl + route.Path + "?" + HttpTransport.FormEncode(new[]
         {
-            new("response_type", string.IsNullOrWhiteSpace(request.ResponseType) ? "code" : request.ResponseType),
-            new("client_id", request.ClientId),
-            new("redirect_uri", request.RedirectUri),
-            new("scope", string.IsNullOrWhiteSpace(request.Scope) ? AuthorizationUrlRequest.DefaultScope : request.Scope),
-        };
-        if (!string.IsNullOrWhiteSpace(request.State))
-        {
-            query.Add(new("state", request.State));
-        }
-        if (!string.IsNullOrWhiteSpace(request.CodeChallenge))
-        {
-            query.Add(new("code_challenge", request.CodeChallenge));
-            query.Add(new("code_challenge_method", string.IsNullOrWhiteSpace(request.CodeChallengeMethod) ? "S256" : request.CodeChallengeMethod));
-        }
-        if (!string.IsNullOrWhiteSpace(request.Prompt))
-        {
-            query.Add(new("prompt", request.Prompt));
-        }
-        if (!string.IsNullOrWhiteSpace(request.AccessType))
-        {
-            query.Add(new("access_type", request.AccessType));
-        }
-        foreach (var (name, value) in request.Extra)
-        {
-            query.RemoveAll(pair => pair.Key == name);
-            query.Add(new(name, value));
-        }
-        return _http.BaseUrl + route.Path + "?" + HttpTransport.FormEncode(query);
+            new KeyValuePair<string, string?>("client_id", clientId),
+            new KeyValuePair<string, string?>("request_uri", requestUri),
+        });
     }
+
+    /// <summary>
+    /// Pushes the parameters of an authorization request to LumoAuth (RFC 9126), so that they never pass through the
+    /// browser. Then send the user to <c>AuthorizationUrl(clientId, pushed.RequestUri)</c>. Needed when the application
+    /// has "Require PAR" on, and for FAPI. A confidential client authenticates with <paramref name="client"/>; a public
+    /// client sends its client ID only (leave <paramref name="client"/> null).
+    /// <code>
+    /// var pushed = await lumo.Auth.PushAuthorizationRequestAsync(
+    ///     new AuthorizationUrlRequest(clientId, redirectUri) { State = state, CodeChallenge = pkce.Challenge },
+    ///     ClientAuthentication.SecretBasic(clientId, clientSecret));
+    /// return Results.Redirect(lumo.Auth.AuthorizationUrl(clientId, pushed.RequestUri));
+    /// </code>
+    /// </summary>
+    public async Task<PushedAuthorization> PushAuthorizationRequestAsync(AuthorizationUrlRequest request, ClientAuthentication? client = null, CancellationToken cancellationToken = default)
+    {
+        var form = AuthorizationParameters(request).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        return await PushAsync(request.ClientId, form, client, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Pushes a signed request object (JAR, RFC 9101) from <see cref="CreateRequestObject"/>: the body carries
+    /// <c>client_id</c> and <c>request</c> only.
+    /// </summary>
+    public async Task<PushedAuthorization> PushAuthorizationRequestAsync(string clientId, string requestObject, ClientAuthentication? client = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(requestObject))
+        {
+            throw new LumoAuthValidationException("clientId and a signed request object are required to push a request object");
+        }
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal) { ["client_id"] = clientId, ["request"] = requestObject };
+        return await PushAsync(clientId, form, client, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<PushedAuthorization> PushAsync(string clientId, Dictionary<string, string?> form, ClientAuthentication? client, CancellationToken cancellationToken)
+    {
+        var apiRequest = ApiRequest.Empty();
+        ApplyClient(form, apiRequest, client, clientId);
+        // A DPoP proof binds the code to the key (RFC 9449 §10).
+        var pushed = await _http.CallAsync<PushedAuthorization>(Routes.OAuthPar, null, apiRequest.WithForm(form).NoAuth().WithDpopProof(), cancellationToken).ConfigureAwait(false);
+        if (pushed is null || string.IsNullOrWhiteSpace(pushed.RequestUri))
+        {
+            throw new LumoAuthValidationException("the PAR endpoint returned no request_uri");
+        }
+        return pushed;
+    }
+
+    /// <summary>
+    /// Signs a request object (JAR, RFC 9101): a JWT with header <c>typ: oauth-authz-req+jwt</c>, <c>alg</c> and <c>kid</c>
+    /// of the key, whose claims are the authorization parameters plus <c>iss</c> = the client ID, <c>aud</c> = the
+    /// organization's issuer, <c>iat</c>, <c>nbf</c>, <c>exp</c> (5 minutes by default, at most 10) and <c>jti</c>. Send it
+    /// with <see cref="PushAuthorizationRequestAsync(string, string, ClientAuthentication?, CancellationToken)"/>, or as the
+    /// <c>request</c> parameter of an authorization URL (<c>Extra</c>). Register the key's public JWK on the application.
+    /// </summary>
+    /// <exception cref="LumoAuthValidationException">the request lacks a client ID or a redirect URI, or the lifetime is out of range</exception>
+    public string CreateRequestObject(AuthorizationUrlRequest request, RequestObjectOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(options.Key);
+        if (options.Lifetime < TimeSpan.FromSeconds(1) || options.Lifetime > MaxRequestObjectLifetime)
+        {
+            throw new LumoAuthValidationException("the request object lifetime must be 1 second to 10 minutes");
+        }
+        var claims = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (name, value) in AuthorizationParameters(request))
+        {
+            claims[name] = value;
+        }
+        var now = (options.TimeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+        claims["iss"] = request.ClientId;
+        claims["aud"] = string.IsNullOrWhiteSpace(options.Audience) ? _http.Issuer : options.Audience;
+        claims["iat"] = now;
+        claims["nbf"] = now;
+        claims["exp"] = now + (long)options.Lifetime.TotalSeconds;
+        claims["jti"] = Jws.NewJti();
+        return options.Key.CreateJwt(new Dictionary<string, object?> { ["typ"] = RequestObjectTyp }, claims);
+    }
+
+    /// <summary>
+    /// Verifies a signed authorization response (JARM): the <c>response</c> parameter of a callback for a request with
+    /// <c>response_mode=jwt</c> (or <c>query.jwt</c>, <c>fragment.jwt</c>, <c>form_post.jwt</c>). It checks the signature
+    /// against the issuer's keys from discovery (an asymmetric algorithm; <c>none</c> and HMAC are refused), <c>iss</c> =
+    /// the organization's issuer, <c>aud</c> = <see cref="AuthorizationResponseOptions.ClientId"/>, <c>exp</c>, and the
+    /// state when <see cref="AuthorizationResponseOptions.ExpectedState"/> is set. Only then use its code.
+    /// </summary>
+    /// <exception cref="LumoAuthTokenException">the response is not acceptable; <see cref="LumoAuthTokenException.Reason"/> says why</exception>
+    public async Task<AuthorizationResponse> VerifyAuthorizationResponseAsync(string response, AuthorizationResponseOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (string.IsNullOrWhiteSpace(options.ClientId))
+        {
+            throw new LumoAuthConfigException("the client ID is required to verify an authorization response");
+        }
+        if (string.IsNullOrWhiteSpace(response))
+        {
+            throw new LumoAuthTokenException("no authorization response", LumoAuthTokenException.Reasons.Missing);
+        }
+        Jws.Parts parts;
+        try
+        {
+            parts = Jws.Decode(response);
+        }
+        catch (LumoAuthValidationException e)
+        {
+            throw new LumoAuthTokenException("the authorization response is " + e.Message, LumoAuthTokenException.Reasons.Malformed, innerException: e);
+        }
+        var alg = parts.Algorithm;
+        if (alg is null || !Jws.AsymmetricAlgorithms.Contains(alg))
+        {
+            throw new LumoAuthTokenException($"the authorization response's alg {alg ?? "(none)"} is not allowed", LumoAuthTokenException.Reasons.BadAlgorithm);
+        }
+        var keys = options.Jwks is { } pinned ? new IssuerKeySet(_http.Issuer, keys: pinned) : (_keys ??= IssuerKeySet.For(_http));
+        var key = await keys.FindAsync(parts.KeyId, cancellationToken).ConfigureAwait(false)
+                  ?? throw new LumoAuthTokenException($"no signing key with kid \"{parts.KeyId}\" in the issuer's keys", LumoAuthTokenException.Reasons.UnknownKey);
+        if (!Jws.Verify(parts, key))
+        {
+            throw new LumoAuthTokenException("the authorization response's signature is invalid", LumoAuthTokenException.Reasons.BadSignature);
+        }
+        var claims = parts.Payload;
+        var iss = Json.GetString(claims, "iss");
+        if (iss is null || iss.TrimEnd('/') != _http.Issuer.TrimEnd('/'))
+        {
+            throw new LumoAuthTokenException("the authorization response comes from another issuer", LumoAuthTokenException.Reasons.WrongIssuer);
+        }
+        if (!Jws.Audiences(claims).Contains(options.ClientId))
+        {
+            throw new LumoAuthTokenException("the authorization response is for another client", LumoAuthTokenException.Reasons.WrongAudience);
+        }
+        var now = (options.TimeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+        if (Jws.NumberClaim(claims, "exp") is not { } exp || now - (long)options.ClockSkew.TotalSeconds >= exp)
+        {
+            throw new LumoAuthTokenException("the authorization response has expired", LumoAuthTokenException.Reasons.Expired);
+        }
+        var code = Json.GetString(claims, "code");
+        var error = Json.GetString(claims, "error");
+        if (code is null && error is null)
+        {
+            // An ID token also names the issuer and the client: only an authorization response carries code or error.
+            throw new LumoAuthTokenException("the JWT is not an authorization response (no code and no error)", LumoAuthTokenException.Reasons.MissingClaim);
+        }
+        var state = Json.GetString(claims, "state");
+        if (options.ExpectedState is { } expected
+            && (state is null || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(state), Encoding.UTF8.GetBytes(expected))))
+        {
+            throw new LumoAuthTokenException("the state of the authorization response does not match", LumoAuthTokenException.Reasons.WrongState);
+        }
+        return new AuthorizationResponse(code, state, iss, error, Json.GetString(claims, "error_description"), claims);
+    }
+
+    // ── Token endpoint ─────────────────────────────────────────────────
 
     /// <summary>Trades an authorization code for tokens.</summary>
     public Task<TokenResponse> ExchangeCodeAsync(CodeExchangeRequest request, CancellationToken cancellationToken = default)
@@ -90,9 +243,17 @@ public sealed class AuthResource
             ["redirect_uri"] = request.RedirectUri,
             ["client_id"] = request.ClientId,
         };
-        PutIfPresent(form, "client_secret", request.ClientSecret);
+        var apiRequest = ApiRequest.Empty();
+        if (request.Client is { } client)
+        {
+            ApplyClient(form, apiRequest, client, request.ClientId);
+        }
+        else
+        {
+            PutIfPresent(form, "client_secret", request.ClientSecret);
+        }
         PutIfPresent(form, "code_verifier", request.CodeVerifier);
-        return TokenRequestAsync(form, cancellationToken);
+        return TokenRequestAsync(form, cancellationToken, apiRequest);
     }
 
     /// <summary>Exchanges a refresh token for a new access token.</summary>
@@ -109,12 +270,20 @@ public sealed class AuthResource
             ["refresh_token"] = request.RefreshToken,
             ["client_id"] = request.ClientId,
         };
-        PutIfPresent(form, "client_secret", request.ClientSecret);
+        var apiRequest = ApiRequest.Empty();
+        if (request.Client is { } client)
+        {
+            ApplyClient(form, apiRequest, client, request.ClientId);
+        }
+        else
+        {
+            PutIfPresent(form, "client_secret", request.ClientSecret);
+        }
         if (request.Scopes.Count > 0)
         {
             form["scope"] = ModelHelpers.JoinScopes(request.Scopes);
         }
-        return TokenRequestAsync(form, cancellationToken);
+        return TokenRequestAsync(form, cancellationToken, apiRequest);
     }
 
     /// <summary>The machine-to-machine client-credentials grant. No scopes means the client's defaults.</summary>
@@ -124,18 +293,25 @@ public sealed class AuthResource
         {
             throw new LumoAuthValidationException("clientId and clientSecret are both required for the client-credentials grant");
         }
-        var form = new Dictionary<string, string?>(StringComparer.Ordinal)
-        {
-            ["grant_type"] = "client_credentials",
-            ["client_id"] = clientId,
-            ["client_secret"] = clientSecret,
-        };
+        return ClientCredentialsAsync(ClientAuthentication.SecretPost(clientId, clientSecret), scopes, cancellationToken);
+    }
+
+    /// <summary>
+    /// The client-credentials grant with any client authentication, for example <c>private_key_jwt</c> with a
+    /// <see cref="ClientAssertionSigner"/>: <c>ClientAuthentication.PrivateKeyJwt(clientId, signer)</c>.
+    /// </summary>
+    public Task<TokenResponse> ClientCredentialsAsync(ClientAuthentication client, IEnumerable<string>? scopes = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal) { ["grant_type"] = "client_credentials" };
+        var apiRequest = ApiRequest.Empty();
+        ApplyClient(form, apiRequest, client, null);
         var scopeList = scopes?.ToArray() ?? Array.Empty<string>();
         if (scopeList.Length > 0)
         {
             form["scope"] = ModelHelpers.JoinScopes(scopeList);
         }
-        return TokenRequestAsync(form, cancellationToken);
+        return TokenRequestAsync(form, cancellationToken, apiRequest);
     }
 
     /// <summary>
@@ -171,8 +347,201 @@ public sealed class AuthResource
             form["scope"] = ModelHelpers.JoinScopes(request.Scopes);
         }
         var apiRequest = ApiRequest.Empty();
-        request.Client?.ApplyTo(form, apiRequest);
+        if (request.Client is { } client)
+        {
+            apiRequest.WithClientAuthentication(client, () => _http.Issuer);
+        }
         return TokenRequestAsync(form, cancellationToken, apiRequest);
+    }
+
+    // ── Device authorization (RFC 8628) ────────────────────────────────
+
+    /// <summary>
+    /// Starts the device authorization grant (RFC 8628) for a CLI, a TV or an agent on a host without a browser. Show the
+    /// user <see cref="DeviceAuthorization.UserCode"/> and <see cref="DeviceAuthorization.VerificationUri"/>, then call
+    /// <see cref="PollDeviceTokenAsync(DeviceAuthorization, TokenPollOptions?, CancellationToken)"/>. The application must
+    /// allow the device grant.
+    /// <code>
+    /// var device = await lumo.Auth.DeviceAuthorizationAsync(new DeviceAuthorizationRequest { ClientId = clientId, Scopes = ["openid", "offline_access"] });
+    /// Console.WriteLine($"Open {device.VerificationUri} and enter {device.UserCode}");
+    /// TokenResponse tokens = await lumo.Auth.PollDeviceTokenAsync(device, new TokenPollOptions { ClientId = clientId });
+    /// </code>
+    /// </summary>
+    public async Task<DeviceAuthorization> DeviceAuthorizationAsync(DeviceAuthorizationRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (request.Scopes.Count > 0)
+        {
+            form["scope"] = ModelHelpers.JoinScopes(request.Scopes);
+        }
+        PutIfPresent(form, "resource", request.Resource);
+        var apiRequest = ApiRequest.Empty();
+        ApplyClient(form, apiRequest, request.Client, request.ClientId);
+        var device = await _http.CallAsync<DeviceAuthorization>(Routes.OAuthDeviceAuthorization, null, apiRequest.WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
+        if (device is null || string.IsNullOrWhiteSpace(device.DeviceCode))
+        {
+            throw new LumoAuthValidationException("the device authorization endpoint returned no device_code");
+        }
+        return device;
+    }
+
+    /// <summary>
+    /// Polls the token endpoint until the user approves the device (tokens), refuses (<see cref="LumoAuthApprovalDeniedException"/>)
+    /// or the code expires (<see cref="LumoAuthApprovalTimeoutException"/>). It waits the server's interval before each
+    /// request, 5 seconds more after each <c>slow_down</c>, and stops at the <c>expires_in</c> of the authorization.
+    /// Other errors are the usual API exceptions.
+    /// </summary>
+    public Task<TokenResponse> PollDeviceTokenAsync(DeviceAuthorization authorization, TokenPollOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(authorization);
+        var effective = (options ?? new TokenPollOptions()) with
+        {
+            Interval = options?.Interval ?? TimeSpan.FromSeconds(authorization.Interval > 0 ? authorization.Interval : 5),
+            ExpiresIn = options?.ExpiresIn ?? (authorization.ExpiresIn > 0 ? TimeSpan.FromSeconds(authorization.ExpiresIn) : null),
+        };
+        return PollDeviceTokenAsync(authorization.DeviceCode, effective, cancellationToken);
+    }
+
+    /// <summary><see cref="PollDeviceTokenAsync(DeviceAuthorization, TokenPollOptions?, CancellationToken)"/> with a stored device code.</summary>
+    public Task<TokenResponse> PollDeviceTokenAsync(string deviceCode, TokenPollOptions options, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(deviceCode))
+        {
+            throw new LumoAuthValidationException("a device code is required");
+        }
+        ArgumentNullException.ThrowIfNull(options);
+        return PollAsync(new Dictionary<string, string?>(StringComparer.Ordinal) { ["grant_type"] = GrantTypeDeviceCode, ["device_code"] = deviceCode }, options, cancellationToken);
+    }
+
+    // ── CIBA ───────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Asks a user to approve a sign-in on their own device (OpenID CIBA, poll mode): LumoAuth reaches the user by push
+    /// or by email, and the application polls with <see cref="PollBackchannelTokenAsync(BackchannelAuthentication, TokenPollOptions, CancellationToken)"/>.
+    /// The application must have CIBA turned on and authenticate as a confidential client. An unknown user gets an answer
+    /// of the same shape; it then never completes.
+    /// </summary>
+    public async Task<BackchannelAuthentication> BackchannelAuthorizeAsync(BackchannelAuthenticationRequest request, ClientAuthentication client, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(client);
+        OAuthFlowRules.RequireOneHint(request);
+        if (request.Scopes.Count == 0)
+        {
+            throw new LumoAuthValidationException("a CIBA request needs scopes (openid at least)");
+        }
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal) { ["scope"] = ModelHelpers.JoinScopes(request.Scopes) };
+        PutIfPresent(form, "login_hint", request.LoginHint);
+        PutIfPresent(form, "id_token_hint", request.IdTokenHint);
+        PutIfPresent(form, "login_hint_token", request.LoginHintToken);
+        PutIfPresent(form, "binding_message", request.BindingMessage);
+        PutIfPresent(form, "acr_values", request.AcrValues);
+        if (request.RequestedExpiry is { } expiry)
+        {
+            form["requested_expiry"] = expiry.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        foreach (var (name, value) in request.Extra)
+        {
+            form[name] = value;
+        }
+        var apiRequest = ApiRequest.Empty();
+        ApplyClient(form, apiRequest, client, null);
+        var answer = await _http.CallAsync<BackchannelAuthentication>(Routes.OAuthBackchannelAuthorize, null, apiRequest.WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
+        if (answer is null || string.IsNullOrWhiteSpace(answer.AuthReqId))
+        {
+            throw new LumoAuthValidationException("the backchannel authentication endpoint returned no auth_req_id");
+        }
+        return answer;
+    }
+
+    /// <summary>
+    /// Polls the token endpoint with the CIBA grant until the user approves (tokens), refuses
+    /// (<see cref="LumoAuthApprovalDeniedException"/>) or the request expires (<see cref="LumoAuthApprovalTimeoutException"/>),
+    /// with the same timing rules as the device grant. <paramref name="options"/> must name the same client.
+    /// </summary>
+    public Task<TokenResponse> PollBackchannelTokenAsync(BackchannelAuthentication authentication, TokenPollOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(authentication);
+        ArgumentNullException.ThrowIfNull(options);
+        var effective = options with
+        {
+            Interval = options.Interval ?? TimeSpan.FromSeconds(authentication.Interval is > 0 ? authentication.Interval.Value : 5),
+            ExpiresIn = options.ExpiresIn ?? (authentication.ExpiresIn > 0 ? TimeSpan.FromSeconds(authentication.ExpiresIn) : null),
+        };
+        return PollBackchannelTokenAsync(authentication.AuthReqId, effective, cancellationToken);
+    }
+
+    /// <summary><see cref="PollBackchannelTokenAsync(BackchannelAuthentication, TokenPollOptions, CancellationToken)"/> with a stored <c>auth_req_id</c>.</summary>
+    public Task<TokenResponse> PollBackchannelTokenAsync(string authReqId, TokenPollOptions options, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(authReqId))
+        {
+            throw new LumoAuthValidationException("an auth_req_id is required");
+        }
+        ArgumentNullException.ThrowIfNull(options);
+        return PollAsync(new Dictionary<string, string?>(StringComparer.Ordinal) { ["grant_type"] = GrantTypeCiba, ["auth_req_id"] = authReqId }, options, cancellationToken);
+    }
+
+    /// <summary>The polling loop of the device and CIBA grants (RFC 8628 §3.4 and §3.5, CIBA Core §11).</summary>
+    private async Task<TokenResponse> PollAsync(Dictionary<string, string?> grant, TokenPollOptions options, CancellationToken cancellationToken)
+    {
+        var time = options.TimeProvider ?? TimeProvider.System;
+        var interval = options.Interval is { } given && given > TimeSpan.Zero ? given : TimeSpan.FromSeconds(5);
+        DateTimeOffset? deadline = options.ExpiresIn is { } expiresIn ? time.GetUtcNow() + expiresIn : null;
+        while (true)
+        {
+            if (deadline is { } end && time.GetUtcNow() + interval > end)
+            {
+                throw new LumoAuthApprovalTimeoutException("the user did not answer before the request expired", "deadline");
+            }
+            await Task.Delay(interval, time, cancellationToken).ConfigureAwait(false);
+            var form = new Dictionary<string, string?>(grant, StringComparer.Ordinal);
+            var apiRequest = ApiRequest.Empty();
+            ApplyClient(form, apiRequest, options.Client, options.ClientId);
+            try
+            {
+                return await TokenRequestAsync(form, cancellationToken, apiRequest).ConfigureAwait(false);
+            }
+            catch (LumoAuthApiException e) when (e.Code == "authorization_pending")
+            {
+                // Keep polling at the same interval.
+            }
+            catch (LumoAuthApiException e) when (e.Code == "slow_down")
+            {
+                interval += SlowDownIncrement;
+            }
+            catch (LumoAuthApiException e) when (e.Code == "access_denied")
+            {
+                throw new LumoAuthApprovalDeniedException(e.Message, e.Code, e);
+            }
+            catch (LumoAuthApiException e) when (e.Code == "expired_token")
+            {
+                throw new LumoAuthApprovalTimeoutException(e.Message, e.Code, e);
+            }
+        }
+    }
+
+    // ── Introspection, revocation, registration, UserInfo ─────────────
+
+    /// <summary>
+    /// Asks LumoAuth about a token (RFC 7662). <c>Active == false</c> is a normal result, never an exception: the token is
+    /// unknown, expired, revoked, or not for this client. Only the client the token was issued to (or an API in its
+    /// <c>aud</c>) gets <c>Active == true</c>. A public client cannot introspect.
+    /// </summary>
+    public async Task<TokenIntrospection> IntrospectAsync(string token, ClientAuthentication client, string? tokenTypeHint = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new LumoAuthValidationException("token is required to introspect");
+        }
+        ArgumentNullException.ThrowIfNull(client);
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal) { ["token"] = token };
+        PutIfPresent(form, "token_type_hint", tokenTypeHint);
+        var apiRequest = ApiRequest.Empty();
+        ApplyClient(form, apiRequest, client, null);
+        return await _http.CallAsync<TokenIntrospection>(Routes.OAuthIntrospect, null, apiRequest.WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false)
+               ?? throw new LumoAuthValidationException("the introspection endpoint returned no body");
     }
 
     /// <summary>Invalidates an access or refresh token. Revoking a refresh token also invalidates the tokens derived from it.</summary>
@@ -191,6 +560,42 @@ public sealed class AuthResource
         await _http.CallElementAsync(Routes.OAuthRevoke, null, ApiRequest.Empty().WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Registers a client (RFC 7591), for an MCP client or an agent that registers itself. With
+    /// <paramref name="initialAccessToken"/> the request carries it as a bearer token; without one it carries this
+    /// client's own credential (an API key with <c>admin:clients:register</c> registers without one), or nothing, where the
+    /// organization allows open registration. Keep the <see cref="ClientRegistration.ClientSecret"/> and the
+    /// <see cref="ClientRegistration.RegistrationAccessToken"/> in a secret store: they are shown once.
+    /// </summary>
+    public async Task<ClientRegistration> RegisterClientAsync(ClientMetadata metadata, string? initialAccessToken = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        var request = ApiRequest.Json(metadata.ToBody());
+        if (!string.IsNullOrWhiteSpace(initialAccessToken))
+        {
+            request.Header("Authorization", "Bearer " + initialAccessToken);
+        }
+        var registration = await _http.CallAsync<ClientRegistration>(Routes.OAuthRegisterClient, null, request, cancellationToken).ConfigureAwait(false);
+        if (registration is null || string.IsNullOrWhiteSpace(registration.ClientId))
+        {
+            throw new LumoAuthValidationException("the registration endpoint returned no client_id");
+        }
+        return registration;
+    }
+
+    /// <summary>Reads a registered client's stored metadata (RFC 7592) with the registration access token from <see cref="RegisterClientAsync"/>.</summary>
+    public async Task<ClientRegistration> GetClientConfigurationAsync(string clientId, string registrationAccessToken, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(registrationAccessToken))
+        {
+            throw new LumoAuthValidationException("clientId and the registration access token are required");
+        }
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["clientId"] = clientId };
+        var request = ApiRequest.Empty().Header("Authorization", "Bearer " + registrationAccessToken);
+        return await _http.CallAsync<ClientRegistration>(Routes.OAuthGetClientConfiguration, parameters, request, cancellationToken).ConfigureAwait(false)
+               ?? throw new LumoAuthValidationException("the client configuration endpoint returned no body");
+    }
+
     /// <summary>The OIDC UserInfo claims for an access token, or for the client's own credential when null.</summary>
     public async Task<UserInfo> UserInfoAsync(string? accessToken = null, CancellationToken cancellationToken = default)
     {
@@ -203,9 +608,100 @@ public sealed class AuthResource
                ?? throw new LumoAuthValidationException("the userinfo endpoint returned no body");
     }
 
+    // ── Client attestation ─────────────────────────────────────────────
+
+    /// <summary>
+    /// The two headers of OAuth attestation-based client authentication: <c>OAuth-Client-Attestation</c> (the attestation
+    /// JWT as given) and <c>OAuth-Client-Attestation-PoP</c> (a new proof signed with <paramref name="instanceKey"/>,
+    /// <c>aud</c> = the organization's issuer). For requests that the SDK does not send; the SDK's own calls take
+    /// <see cref="ClientAuthentication.Attestation"/>. Make new headers for every request: each proof is accepted once.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> ClientAttestationHeaders(string attestation, JwtSigningKey instanceKey, string? challenge = null, string? clientId = null)
+    {
+        ArgumentNullException.ThrowIfNull(instanceKey);
+        var id = string.IsNullOrWhiteSpace(clientId) ? ClientAuthentication.SubjectOf(attestation) : clientId;
+        return ClientAuthentication.AttestationHeaders(attestation, instanceKey, id, _http.Issuer, challenge, TimeProvider.System);
+    }
+
+    // ── Internals ──────────────────────────────────────────────────────
+
+    /// <summary>The authorization parameters of a request, in the order of the URL, with Extra last (it wins).</summary>
+    private static List<KeyValuePair<string, string?>> AuthorizationParameters(AuthorizationUrlRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.ClientId))
+        {
+            throw new LumoAuthValidationException("clientId is required to build an authorization URL");
+        }
+        if (string.IsNullOrWhiteSpace(request.RedirectUri))
+        {
+            throw new LumoAuthValidationException("redirectUri is required to build an authorization URL");
+        }
+        var query = new List<KeyValuePair<string, string?>>
+        {
+            new("response_type", string.IsNullOrWhiteSpace(request.ResponseType) ? "code" : request.ResponseType),
+            new("client_id", request.ClientId),
+            new("redirect_uri", request.RedirectUri),
+            new("scope", string.IsNullOrWhiteSpace(request.Scope) ? AuthorizationUrlRequest.DefaultScope : request.Scope),
+        };
+        void Add(string name, string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                query.Add(new(name, value));
+            }
+        }
+        Add("state", request.State);
+        if (!string.IsNullOrWhiteSpace(request.CodeChallenge))
+        {
+            query.Add(new("code_challenge", request.CodeChallenge));
+            query.Add(new("code_challenge_method", string.IsNullOrWhiteSpace(request.CodeChallengeMethod) ? "S256" : request.CodeChallengeMethod));
+        }
+        Add("prompt", request.Prompt);
+        Add("access_type", request.AccessType);
+        Add("response_mode", request.ResponseMode);
+        Add("nonce", request.Nonce);
+        Add("resource", request.Resource);
+        foreach (var (name, value) in request.Extra)
+        {
+            query.RemoveAll(pair => pair.Key == name);
+            query.Add(new(name, value));
+        }
+        return query;
+    }
+
+    /// <summary>
+    /// Adds client authentication to a form: the given method, else <paramref name="clientId"/> as a public client. A
+    /// method whose client ID differs from <paramref name="clientId"/> is refused before any request.
+    /// </summary>
+    private void ApplyClient(Dictionary<string, string?> form, ApiRequest apiRequest, ClientAuthentication? client, string? clientId)
+    {
+        if (client is null)
+        {
+            if (string.IsNullOrWhiteSpace(clientId))
+            {
+                throw new LumoAuthValidationException("a client ID or a client authentication is required");
+            }
+            form["client_id"] = clientId;
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(clientId) && client.ClientId != clientId)
+        {
+            throw new LumoAuthValidationException($"the client authentication is for {client.ClientId}, not {clientId}");
+        }
+        if (client.Method == ClientAuthentication.AuthMethod.ClientSecretBasic)
+        {
+            // HTTP Basic names the client; the body carries no client_id (RFC 6749 §2.3.1).
+            form.Remove("client_id");
+        }
+        // Applied by the transport for each attempt: a DPoP nonce retry signs a new assertion or attestation proof.
+        apiRequest.WithClientAuthentication(client, () => _http.Issuer);
+    }
+
     private async Task<TokenResponse> TokenRequestAsync(Dictionary<string, string?> form, CancellationToken cancellationToken, ApiRequest? request = null)
     {
-        var token = await _http.CallAsync<TokenResponse>(Routes.OAuthToken, null, (request ?? ApiRequest.Empty()).WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
+        // With a DPoP signer the proof binds the issued token to its key.
+        var token = await _http.CallAsync<TokenResponse>(Routes.OAuthToken, null, (request ?? ApiRequest.Empty()).WithForm(form).NoAuth().WithDpopProof(), cancellationToken).ConfigureAwait(false);
         if (token is null || string.IsNullOrWhiteSpace(token.AccessToken))
         {
             throw new LumoAuthValidationException("the token endpoint returned no access_token");

@@ -104,9 +104,17 @@ public class ContractTests
         foreach (var entry in contract.GetProperty("body_code_map").EnumerateObject())
         {
             var error = byName[entry.Value.GetString()!];
-            var status = error.GetProperty("status").ValueKind == JsonValueKind.Number ? error.GetProperty("status").GetInt32() : 400;
-            var raised = LumoAuthApiException.Create(status, entry.Name, "m", null);
-            Assert.Equal(ClassOf(error), raised.GetType());
+            // The body code wins whatever the status: the class's own status, 400 (OAuth endpoints) and a 500.
+            var statuses = new List<int> { 400, 500 };
+            if (error.GetProperty("status").ValueKind == JsonValueKind.Number)
+            {
+                statuses.Add(error.GetProperty("status").GetInt32());
+            }
+            foreach (var status in statuses)
+            {
+                var raised = LumoAuthApiException.Create(status, entry.Name, "m", null);
+                Assert.True(ClassOf(error) == raised.GetType(), $"{entry.Name} with status {status} raises {ClassOf(error).Name}, not {raised.GetType().Name}");
+            }
         }
     }
 
@@ -122,8 +130,8 @@ public class ContractTests
     public void RoutesFileIsCurrent()
     {
         Skip.IfNot(HasContract, "sdk-contract not found (set LUMO_SDK_CONTRACT)");
-        // A route that features.json lists under known_missing_routes is not in the registry (the parity
-        // report fails when it is).
+        // Routes.cs is gen-csharp-routes.py's output for the whole contract (CI diffs the two). A route that the SDK
+        // does not implement yet is listed in known_missing_routes and stays out of the registry.
         var missing = ContractFiles.Load("features.json").GetProperty("sdks").GetProperty("csharp").TryGetProperty("known_missing_routes", out var allowed)
             ? allowed.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);

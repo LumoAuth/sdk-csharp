@@ -361,3 +361,149 @@ public sealed record McpToken(string AccessToken, string? TokenType, int Expires
         return true;
     }
 }
+
+/// <summary>
+/// Per-call options of the agent calls that LumoAuth audits (<c>AskAsync</c>, <c>IsAllowedAsync</c>,
+/// <c>AuthorizeMcpToolAsync</c>).
+/// </summary>
+public sealed record AgentCallOptions
+{
+    /// <summary>
+    /// The W3C <c>traceparent</c> header of the caller's current span, for example
+    /// <c>00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01</c>. LumoAuth writes its trace ID into the audit entries
+    /// of the call, so they line up with the agent's own trace. A malformed value throws
+    /// <see cref="LumoAuthValidationException"/> before any request. With <c>System.Diagnostics.Activity</c>, pass
+    /// <c>Activity.Current?.Id</c>.
+    /// </summary>
+    public string? Traceparent { get; init; }
+
+    private static readonly System.Text.RegularExpressions.Regex TraceparentPattern = new(
+        "^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>The header to send, or null; a malformed value throws (W3C Trace Context: version <c>ff</c> and all-zero IDs are invalid).</summary>
+    internal string? TraceparentHeader()
+    {
+        if (Traceparent is null)
+        {
+            return null;
+        }
+        var match = TraceparentPattern.Match(Traceparent);
+        if (!match.Success || match.Groups[1].Value.Equals("ff", StringComparison.OrdinalIgnoreCase)
+            || match.Groups[2].Value.All(c => c == '0') || match.Groups[3].Value.All(c => c == '0'))
+        {
+            throw new LumoAuthValidationException("traceparent must be a W3C trace context header: 00-<32 hex trace id>-<16 hex parent id>-<2 hex flags>");
+        }
+        return Traceparent;
+    }
+}
+
+/// <summary>The answer of <c>ListConnectionsAsync</c>: the calling agent and the token vault connections that it may use.</summary>
+public sealed record AgentConnections : IRawPayload<AgentConnections>
+{
+    [JsonPropertyName("agent")] public AgentSummary Agent { get; init; } = new();
+    [JsonPropertyName("connections")] public IReadOnlyList<AgentConnection> Connections { get; init; } = Array.Empty<AgentConnection>();
+    [JsonIgnore] public JsonElement Raw { get; init; }
+
+    public AgentConnections WithRaw(JsonElement raw) => this with { Raw = raw };
+}
+
+/// <summary>The calling agent, as the token vault names it.</summary>
+public sealed record AgentSummary
+{
+    [JsonPropertyName("agent_id")] public string? AgentId { get; init; }
+    [JsonPropertyName("name")] public string? Name { get; init; }
+    [JsonPropertyName("status")] public string? Status { get; init; }
+}
+
+/// <summary>One token vault connection that the agent may use. No secret is part of it.</summary>
+public sealed record AgentConnection
+{
+    /// <summary>The ID to pass to <c>GetConnectionTokenAsync</c> (<c>conn_…</c>).</summary>
+    [JsonPropertyName("connection_id")] public string ConnectionId { get; init; } = "";
+    [JsonPropertyName("name")] public string? Name { get; init; }
+    [JsonPropertyName("provider")] public string? Provider { get; init; }
+    [JsonPropertyName("provider_label")] public string? ProviderLabel { get; init; }
+    [JsonPropertyName("grant_mode")] public string? GrantMode { get; init; }
+    [JsonPropertyName("scopes")] public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
+
+    /// <summary>True when each user links an account; pass the user to <c>GetConnectionTokenAsync</c>.</summary>
+    [JsonPropertyName("user_delegated")] public bool UserDelegated { get; init; }
+
+    /// <summary>For a machine connection: the status of its credential (<c>not_established</c> when none exists yet); null otherwise.</summary>
+    [JsonPropertyName("machine_grant_status")] public string? MachineGrantStatus { get; init; }
+
+    /// <summary>For a user-delegated connection: how many users linked an account; null otherwise.</summary>
+    [JsonPropertyName("linked_users")] public int? LinkedUsers { get; init; }
+}
+
+/// <summary>
+/// A live access token of an outside provider from the token vault. Use it at once and do not store it; the vault
+/// refreshes it. It never appears in <see cref="object.ToString"/>.
+/// </summary>
+public sealed record ConnectionToken : IRawPayload<ConnectionToken>
+{
+    [JsonPropertyName("access_token")] public string AccessToken { get; init; } = "";
+    [JsonPropertyName("token_type")] public string? TokenType { get; init; }
+
+    /// <summary>When the provider token expires; null when it does not.</summary>
+    [JsonPropertyName("expires_at")] public DateTimeOffset? ExpiresAt { get; init; }
+    [JsonPropertyName("scopes")] public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
+    [JsonIgnore] public JsonElement Raw { get; init; }
+
+    public ConnectionToken WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("AccessToken = ").Append(ModelHelpers.Presence(AccessToken)).Append(", TokenType = ").Append(TokenType)
+            .Append(", ExpiresAt = ").Append(ExpiresAt).Append(", Scopes = [").Append(string.Join(", ", Scopes ?? Array.Empty<string>())).Append(']');
+        return true;
+    }
+}
+
+/// <summary>
+/// A workload attestation: the agent's runtime presents a cloud-issued OIDC token (GitHub Actions, GCP, AWS,
+/// Kubernetes, Azure, SPIFFE, …) and gets a short-lived access token for the agent, with no client secret.
+/// </summary>
+/// <param name="AgentId">the agent (<c>agt_…</c>). Required.</param>
+/// <param name="AttestationToken">the workload's OIDC token. Required.</param>
+public sealed record WorkloadAttestationRequest(string AgentId, string AttestationToken)
+{
+    /// <summary>Fewer scope values than the agent's capabilities; each must be covered by a capability (else 400 <c>invalid_scope</c>). Empty: every capability.</summary>
+    public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("AgentId = ").Append(AgentId).Append(", AttestationToken = ").Append(ModelHelpers.Presence(AttestationToken))
+            .Append(", Scopes = [").Append(string.Join(", ", Scopes ?? Array.Empty<string>())).Append(']');
+        return true;
+    }
+}
+
+/// <summary>The answer to a workload attestation: a 15-minute agent access token and the verified workload identity.</summary>
+public sealed record WorkloadAttestation : IRawPayload<WorkloadAttestation>
+{
+    [JsonPropertyName("access_token")] public string AccessToken { get; init; } = "";
+
+    /// <summary><c>DPoP</c> when the token is bound to the key of the proof, otherwise <c>Bearer</c>.</summary>
+    [JsonPropertyName("token_type")] public string? TokenType { get; init; }
+    [JsonPropertyName("expires_in")] public int ExpiresIn { get; init; }
+
+    /// <summary>The issued scope values, space-separated.</summary>
+    [JsonPropertyName("scope")] public string? Scope { get; init; }
+
+    /// <summary>The verified workload identity (<c>provider</c>, <c>subject</c>, <c>issuer</c>, <c>audience_generic</c>).</summary>
+    [JsonPropertyName("identity")] public IReadOnlyDictionary<string, JsonElement> Identity { get; init; } = new Dictionary<string, JsonElement>();
+    [JsonIgnore] public JsonElement Raw { get; init; }
+
+    public WorkloadAttestation WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("AccessToken = ").Append(ModelHelpers.Presence(AccessToken)).Append(", TokenType = ").Append(TokenType)
+            .Append(", ExpiresIn = ").Append(ExpiresIn).Append(", Scope = ").Append(Scope);
+        return true;
+    }
+}

@@ -57,13 +57,17 @@ app.MapHealthChecks("/health");
 | `LumoAuth:OrgId` | `LUMOAUTH_ORG_ID` | Your organization's slug. Not needed with a custom domain. |
 | `LumoAuth:CustomDomain` | `LUMOAUTH_CUSTOM_DOMAIN` | Your organization's own domain, such as `auth.acme.com`. It wins over `LumoAuth:BaseUrl`. |
 | `LumoAuth:ApiKey` | `LUMOAUTH_API_KEY` | Organization API key |
-| `LumoAuth:Login:*` | | `ClientId`, `ClientSecret`, `Scopes` (default `openid`, `profile`, `email`) and `CallbackPath` (default `/signin-lumoauth`) for OpenID Connect sign-in |
+| `LumoAuth:Login:*` | | `ClientId`, `ClientSecret`, `Scopes` (default `openid`, `profile`, `email`), `CallbackPath` (default `/signin-lumoauth`) and `UsePushedAuthorization` (default `false`) for OpenID Connect sign-in |
 | `LumoAuth:Agent:*` | `AGENT_CLIENT_ID`, `AGENT_CLIENT_SECRET` | Registers a `LumoAgent` singleton |
 | `LumoAuth:AAuth:*` | | `AgentIdentifier` and `PrivateKeyPem` register an `AAuthClient` singleton |
 | `LumoAuth:ClientId`, `LumoAuth:ClientSecret` | | The client ID and secret of a confidential application whose allowed scopes include `poppy:verify`. Only the routes for personal agents use them. |
 | `LumoAuth:Poppy:PublicOrigin` | | The address that personal agents call, for example `https://shop.example.com`. Required for `UsePoppySessions()`. |
 
 Add `authz:read` to `Login:Scopes` when the app lists the user's permissions. Add `abac:read` when the app uses `[RequireAbac]`.
+
+`Login:UsePushedAuthorization` pushes every sign-in to LumoAuth first (PAR, RFC 9126), as an application with **Require PAR** or a FAPI profile needs. With the OpenID Connect handler of ASP.NET Core 9 and newer, it sets the handler's own `PushedAuthorizationBehavior` to `Require`; that handler also pushes by default whenever the discovery document names a PAR endpoint. With the ASP.NET Core 8 handler, the integration pushes the request itself, also with `AuthenticationMethod = FormPost`.
+
+For a FAPI 2 application, also set `Login:PrivateKey` and `Login:KeyId` (`private_key_jwt` on the pushed request, the code exchange and every refresh), `Login:UseSignedRequestObject` (a signed request object), `Login:ResponseMode` = `jwt` (a signed answer, verified before the code is used) and `Login:UseDpop` (DPoP-bound tokens; `Login:DpopPrivateKey` keeps the key across restarts). `LumoAuthSessionTokens` renews the session's tokens the same way and keeps the ID token for the sign-out; `services.AddHttpClient(…).AddLumoAuthUserToken()` sends the user's token, with DPoP proofs, on your own calls.
 
 ## Use a custom domain
 

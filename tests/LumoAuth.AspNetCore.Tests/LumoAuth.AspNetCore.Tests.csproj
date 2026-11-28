@@ -18,6 +18,8 @@
     <Compile Include="../LumoAuth.Tests/Support/FakeServer.cs" Link="Support/FakeServer.cs" />
     <!-- So is the locator of the cross-SDK contract (sdk-contract), for the vector cases. -->
     <Compile Include="../LumoAuth.Tests/Support/ContractFiles.cs" Link="Support/ContractFiles.cs" />
+    <!-- And the signing helpers of the token tests (an issuer's key, JWT reading). -->
+    <Compile Include="../LumoAuth.Tests/Support/Tokens.cs" Link="Support/Tokens.cs" />
   </ItemGroup>
 
 </Project>

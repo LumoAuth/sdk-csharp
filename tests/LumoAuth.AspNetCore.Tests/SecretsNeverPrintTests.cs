@@ -114,10 +114,30 @@ public class SecretsNeverPrintTests
             typeof(LumoAuth.AAuth.AAuthTokenResponse), typeof(LumoAuth.AAuth.SignOptions), typeof(LumoAuth.AAuth.Keypair),
             typeof(Pkce.Pair), typeof(AuthorizationCodeFlow.PendingLogin), typeof(LumoAuth.Internal.HttpTransport.Config),
             typeof(LumoAuthClient.ApiClientConfig), typeof(LumoAuth.AspNetCore.Authorization.LumoAuthPrincipal), typeof(PoppyRequest),
+            typeof(ClientRegistration), typeof(ConnectionToken), typeof(WorkloadAttestation), typeof(WorkloadAttestationRequest),
+            typeof(BackchannelAuthenticationRequest), typeof(AuthorizationResponse),
         })
         {
             Assert.Contains(expected.FullName!, names);
         }
+    }
+
+    [Fact]
+    public void CredentialsWhoseNamesTheSearchDoesNotCatchAreHiddenToo()
+    {
+        // A device code, an auth_req_id, a DPoP proof and a signing key: their names do not end in "token" or "secret".
+        var device = new DeviceAuthorization { DeviceCode = S + "device", UserCode = "WDJB-MJHT", VerificationUri = "https://lumo/device" };
+        Assert.DoesNotContain(S, device.ToString());
+        Assert.Contains("WDJB-MJHT", device.ToString());
+        Assert.DoesNotContain(S, new BackchannelAuthentication { AuthReqId = S + "req" }.ToString());
+        Assert.DoesNotContain(S, new LumoAuth.Tokens.DpopRequest("POST", "https://api/x", S + "proof", "DPoP").ToString());
+        Assert.DoesNotContain(S, new AuthorizationResponse(S + "code", S + "state", "https://iss", null, null, default).ToString());
+        using var key = LumoAuth.Jose.JwtSigningKey.Generate("ES256", "k");
+        var pem = key.ExportPrivateKeyPem();
+        Assert.DoesNotContain("PRIVATE", key.ToString());
+        using var dpop = new LumoAuth.Jose.DpopProofSigner(LumoAuth.Jose.JwtSigningKey.FromPem(pem));
+        Assert.DoesNotContain("PRIVATE", dpop.ToString());
+        Assert.DoesNotContain("PRIVATE", new LumoAuth.Jose.ClientAssertionSigner(LumoAuth.Jose.JwtSigningKey.FromPem(pem)).ToString());
     }
 
     [Fact]

@@ -69,8 +69,17 @@ public static class Routes
     /// <summary>POST /orgs/{orgId}/api/v1/agents/ask</summary>
     public const string AgentsAsk = "agents.ask";
 
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/{agentId}/attest</summary>
+    public const string AgentsAttest = "agents.attest";
+
     /// <summary>POST /orgs/{orgId}/api/v1/agents/me/mcp/authorize</summary>
     public const string AgentsAuthorizeMcpTool = "agents.authorizeMcpTool";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/me/connections/{connectionId}/token</summary>
+    public const string AgentsGetConnectionToken = "agents.getConnectionToken";
+
+    /// <summary>GET /orgs/{orgId}/api/v1/agents/me/connections</summary>
+    public const string AgentsListConnections = "agents.listConnections";
 
     /// <summary>GET /orgs/{orgId}/api/v1/agents/me</summary>
     public const string AgentsMe = "agents.me";
@@ -92,11 +101,29 @@ public static class Routes
     /// <summary>GET /orgs/{orgId}/api/v1/oauth/authorize</summary>
     public const string OAuthAuthorize = "oauth.authorize";
 
+    /// <summary>POST /orgs/{orgId}/api/v1/oauth/bc-authorize</summary>
+    public const string OAuthBackchannelAuthorize = "oauth.backchannelAuthorize";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/oauth/device_authorization</summary>
+    public const string OAuthDeviceAuthorization = "oauth.deviceAuthorization";
+
+    /// <summary>GET /orgs/{orgId}/api/v1/connect/register/{clientId}</summary>
+    public const string OAuthGetClientConfiguration = "oauth.getClientConfiguration";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/oauth/introspect</summary>
+    public const string OAuthIntrospect = "oauth.introspect";
+
     /// <summary>POST /orgs/{orgId}/api/v1/oauth/login/json</summary>
     public const string OAuthLoginJson = "oauth.loginJson";
 
     /// <summary>GET /orgs/{orgId}/api/v1/oauth/logout</summary>
     public const string OAuthLogout = "oauth.logout";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/oauth/par</summary>
+    public const string OAuthPar = "oauth.par";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/connect/register</summary>
+    public const string OAuthRegisterClient = "oauth.registerClient";
 
     /// <summary>POST /orgs/{orgId}/api/v1/oauth/revoke</summary>
     public const string OAuthRevoke = "oauth.revoke";
@@ -190,15 +217,24 @@ public static class Routes
         ["abac.setResourceAttribute"] = new Route("PUT", "/orgs/{orgId}/api/v1/abac/resources/{resourceType}/{resourceId}/attributes/{attributeSlug}"),
         ["abac.setUserAttribute"] = new Route("PUT", "/orgs/{orgId}/api/v1/abac/users/{userId}/attributes/{attributeSlug}"),
         ["agents.ask"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/ask"),
+        ["agents.attest"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/{agentId}/attest"),
         ["agents.authorizeMcpTool"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/mcp/authorize"),
+        ["agents.getConnectionToken"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/connections/{connectionId}/token"),
+        ["agents.listConnections"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me/connections"),
         ["agents.me"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me"),
         ["agents.register"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/register"),
         ["agents.reportUsage"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/usage"),
         ["approvals.create"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals"),
         ["approvals.status"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me/approvals/{token}/status"),
         ["oauth.authorize"] = new Route("GET", "/orgs/{orgId}/api/v1/oauth/authorize"),
+        ["oauth.backchannelAuthorize"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/bc-authorize"),
+        ["oauth.deviceAuthorization"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/device_authorization"),
+        ["oauth.getClientConfiguration"] = new Route("GET", "/orgs/{orgId}/api/v1/connect/register/{clientId}"),
+        ["oauth.introspect"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/introspect"),
         ["oauth.loginJson"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/login/json"),
         ["oauth.logout"] = new Route("GET", "/orgs/{orgId}/api/v1/oauth/logout"),
+        ["oauth.par"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/par"),
+        ["oauth.registerClient"] = new Route("POST", "/orgs/{orgId}/api/v1/connect/register"),
         ["oauth.revoke"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/revoke"),
         ["oauth.token"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/token"),
         ["oauth.userinfo"] = new Route("GET", "/orgs/{orgId}/api/v1/oauth/userinfo"),

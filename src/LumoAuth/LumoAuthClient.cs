@@ -69,7 +69,10 @@ public sealed class LumoAuthClient : IDisposable
 
     // ── Namespaces ────────────────────────────────────────────────────
 
-    /// <summary>OAuth 2.1: authorization URLs, code exchange, refresh, client credentials, token exchange, revocation, UserInfo.</summary>
+    /// <summary>
+    /// OAuth 2.1 and OpenID Connect: authorization URLs (also pushed and signed requests), code exchange, refresh, client
+    /// credentials, token exchange, device authorization, CIBA, introspection, revocation, client registration, JARM, UserInfo.
+    /// </summary>
     public AuthResource Auth { get; }
 
     /// <summary>RBAC checks for the authenticated principal.</summary>
@@ -212,7 +215,13 @@ public sealed class LumoAuthClient : IDisposable
     }
 
     /// <summary>A client with the same connection settings but a different credential: the way to run checks as a specific user.</summary>
-    public LumoAuthClient WithAccessToken(string accessToken)
+    public LumoAuthClient WithAccessToken(string accessToken) => WithAccessToken(accessToken, _http.Dpop);
+
+    /// <summary>
+    /// <see cref="WithAccessToken(string)"/> for a token bound to <paramref name="dpop"/>'s key: the client sends it with the
+    /// DPoP scheme and a proof.
+    /// </summary>
+    public LumoAuthClient WithAccessToken(string accessToken, Jose.IDpopProofProvider? dpop)
     {
         return new LumoAuthClient(new LumoAuthOptions
         {
@@ -224,6 +233,7 @@ public sealed class LumoAuthClient : IDisposable
             ClientSecret = _clientSecret,
             HttpClient = _http.HttpClient,
             Timeout = _http.Timeout,
+            Dpop = dpop,
         });
     }
 

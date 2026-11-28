@@ -36,6 +36,10 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     private volatile IReadOnlyList<string> _tokenScopes = Array.Empty<string>();
     private volatile AgentIdentity? _identity;
     private volatile UserInfo? _info;
+    private volatile string? _tokenType;
+    private readonly Jose.ClientAssertionSigner? _signer;
+    private readonly bool _ownsSigner;
+    private readonly string? _assertionAudience;
 
     /// <summary>An agent from explicit options; unset members fall back to environment variables. No network call is made until the first request.</summary>
     /// <exception cref="LumoAuthConfigException">no client ID and secret are available</exception>
@@ -46,14 +50,29 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
         BaseUrl = CustomDomain ?? LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl), LumoAuthOptions.DefaultBaseUrl)!.TrimEnd('/');
         OrgId = LumoAuthOptions.FirstNonBlank(options.OrgId, LumoAuthOptions.Env(LumoAuthOptions.EnvOrgId));
         var clientId = LumoAuthOptions.FirstNonBlank(options.ClientId, LumoAuthOptions.Env(LumoAgentOptions.EnvClientId));
-        var clientSecret = LumoAuthOptions.FirstNonBlank(options.ClientSecret, LumoAuthOptions.Env(LumoAgentOptions.EnvClientSecret));
-        if (clientId is null || clientSecret is null)
+        _signer = options.ClientAssertionSigner;
+        if (_signer is null && LumoAuthOptions.FirstNonBlank(options.PrivateKey, LumoAuthOptions.Env(LumoAgentOptions.EnvPrivateKey)) is { } pem)
+        {
+            _signer = Jose.ClientAssertionSigner.FromPem(pem, LumoAuthOptions.FirstNonBlank(options.KeyId, LumoAuthOptions.Env(LumoAgentOptions.EnvKeyId)));
+            _ownsSigner = true;
+        }
+        // A private key JWT agent has no secret: an AGENT_CLIENT_SECRET left in the environment must not become a second method.
+        var clientSecret = _signer is not null
+            ? LumoAuthOptions.FirstNonBlank(options.ClientSecret)
+            : LumoAuthOptions.FirstNonBlank(options.ClientSecret, LumoAuthOptions.Env(LumoAgentOptions.EnvClientSecret));
+        if (clientId is null || (clientSecret is null && _signer is null))
         {
             throw new LumoAuthConfigException(
-                "agent credentials are required: set AGENT_CLIENT_ID and AGENT_CLIENT_SECRET, or pass ClientId and ClientSecret in the options");
+                "agent credentials are required: set AGENT_CLIENT_ID and AGENT_CLIENT_SECRET (or AGENT_PRIVATE_KEY for a private key JWT agent), "
+                + "or pass ClientId with ClientSecret, PrivateKey or ClientAssertionSigner in the options");
+        }
+        if (clientSecret is not null && _signer is not null)
+        {
+            throw new LumoAuthConfigException("pass a client secret or a private key, not both: an agent authenticates with one method");
         }
         ClientId = clientId;
-        ClientSecret = clientSecret;
+        ClientSecret = clientSecret ?? "";
+        _assertionAudience = LumoAuthOptions.FirstNonBlank(options.Issuer);
         RedirectUri = options.RedirectUri;
         _scopes = options.Scopes?.ToArray() ?? Array.Empty<string>();
         Client = new LumoAuthClient(new LumoAuthOptions
@@ -66,7 +85,10 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
             HttpClient = options.HttpClient,
             SkipCertValidation = options.SkipCertValidation,
             UserAgent = options.UserAgent,
+            Dpop = options.Dpop,
+            BearerTokenType = () => _tokenType,
         });
+        Dpop = options.Dpop;
     }
 
     /// <summary>An agent with explicit credentials.</summary>
@@ -105,9 +127,40 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
 
     public string ClientId { get; }
 
+    /// <summary>The client secret; empty for an agent that authenticates with a private key.</summary>
     public string ClientSecret { get; }
 
     public string? RedirectUri { get; }
+
+    /// <summary>The signer of the agent's client assertions, or null for an agent with a secret.</summary>
+    public Jose.ClientAssertionSigner? ClientAssertionSigner => _signer;
+
+    /// <summary>The DPoP proof signer of the agent, or null.</summary>
+    public Jose.IDpopProofProvider? Dpop { get; }
+
+    /// <summary>
+    /// The <c>token_type</c> of the last authentication: <c>DPoP</c> when the token is bound to <see cref="Dpop"/>'s key,
+    /// otherwise <c>Bearer</c>; null before the first one. Present the token with that scheme.
+    /// </summary>
+    public string? TokenType => _tokenType;
+
+    /// <summary>
+    /// A new single-use <c>private_key_jwt</c> client assertion of this agent, addressed to the organization's issuer
+    /// (or the configured <see cref="LumoAgentOptions.Issuer"/>).
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">the agent has no private key</exception>
+    public string CreateClientAssertion()
+    {
+        if (_signer is null)
+        {
+            throw new LumoAuthConfigException("this agent signs no client assertions: give it a PrivateKey or a ClientAssertionSigner");
+        }
+        return _signer.Create(ClientId, _assertionAudience ?? Client.Issuer);
+    }
+
+    /// <summary>How the agent authenticates at the token endpoint.</summary>
+    private ClientAuthentication Authentication()
+        => _signer is not null ? ClientAuthentication.PrivateKeyJwt(ClientId, _signer, _assertionAudience) : ClientAuthentication.SecretPost(ClientId, ClientSecret);
 
     // ── Authentication ────────────────────────────────────────────────
 
@@ -118,11 +171,12 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     public async Task<string> AuthenticateAsync(IEnumerable<string>? requestedScopes = null, CancellationToken cancellationToken = default)
     {
         var requested = requestedScopes?.ToArray() is { Length: > 0 } explicitScopes ? explicitScopes : _scopes;
-        var token = await Client.Auth.ClientCredentialsAsync(ClientId, ClientSecret, requested, cancellationToken).ConfigureAwait(false);
+        var token = await Client.Auth.ClientCredentialsAsync(Authentication(), requested, cancellationToken).ConfigureAwait(false);
         var expiresIn = token.ExpiresIn > 0 ? TimeSpan.FromSeconds(token.ExpiresIn) : TimeSpan.FromHours(1);
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            _tokenType = string.IsNullOrEmpty(token.TokenType) ? "Bearer" : token.TokenType;
             _accessToken = token.AccessToken;
             _refreshAt = DateTimeOffset.UtcNow + expiresIn - RefreshBuffer;
             _tokenScopes = token.Scopes;
@@ -155,8 +209,9 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
                 return cached;
             }
             var requested = _tokenScopes.Count > 0 ? _tokenScopes : _scopes;
-            var token = await Client.Auth.ClientCredentialsAsync(ClientId, ClientSecret, requested, cancellationToken).ConfigureAwait(false);
+            var token = await Client.Auth.ClientCredentialsAsync(Authentication(), requested, cancellationToken).ConfigureAwait(false);
             var expiresIn = token.ExpiresIn > 0 ? TimeSpan.FromSeconds(token.ExpiresIn) : TimeSpan.FromHours(1);
+            _tokenType = string.IsNullOrEmpty(token.TokenType) ? "Bearer" : token.TokenType;
             _accessToken = token.AccessToken;
             _refreshAt = DateTimeOffset.UtcNow + expiresIn - RefreshBuffer;
             _tokenScopes = token.Scopes;
@@ -183,9 +238,34 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     public Task<AgentAskResult> AskAsync(string action, object? context = null, CancellationToken cancellationToken = default)
         => Client.Agents.AskAsync(action, context, cancellationToken);
 
-    /// <summary><see cref="AskAsync"/> reduced to a boolean.</summary>
+    /// <summary>
+    /// <see cref="AskAsync(string, object?, CancellationToken)"/> with per-call options: <see cref="AgentCallOptions.Traceparent"/>
+    /// puts the caller's trace ID on the audit entries of the decision.
+    /// <code>
+    /// await agent.AskAsync("invoice:refund", new { id = "INV-1001" }, new AgentCallOptions { Traceparent = Activity.Current?.Id });
+    /// </code>
+    /// </summary>
+    public Task<AgentAskResult> AskAsync(string action, object? context, AgentCallOptions? options, CancellationToken cancellationToken = default)
+        => Client.Agents.AskAsync(action, context, options, cancellationToken);
+
+    /// <summary><see cref="AskAsync(string, object?, CancellationToken)"/> reduced to a boolean.</summary>
     public Task<bool> IsAllowedAsync(string action, object? context = null, CancellationToken cancellationToken = default)
         => Client.Agents.IsAllowedAsync(action, context, cancellationToken);
+
+    /// <summary><see cref="AskAsync(string, object?, AgentCallOptions?, CancellationToken)"/> reduced to a boolean.</summary>
+    public Task<bool> IsAllowedAsync(string action, object? context, AgentCallOptions? options, CancellationToken cancellationToken = default)
+        => Client.Agents.IsAllowedAsync(action, context, options, cancellationToken);
+
+    /// <summary>The token vault connections that this agent may use. See <see cref="AgentsResource.ListConnectionsAsync"/>.</summary>
+    public Task<AgentConnections> ListConnectionsAsync(CancellationToken cancellationToken = default)
+        => Client.Agents.ListConnectionsAsync(cancellationToken);
+
+    /// <summary>
+    /// A live access token of an outside provider from the token vault, for <paramref name="userId"/> on a user-delegated
+    /// connection. See <see cref="AgentsResource.GetConnectionTokenAsync"/>. Never log the token.
+    /// </summary>
+    public Task<ConnectionToken> GetConnectionTokenAsync(string connectionId, string? userId = null, CancellationToken cancellationToken = default)
+        => Client.Agents.GetConnectionTokenAsync(connectionId, userId, cancellationToken);
 
     /// <summary>The agent's own identity, capabilities, and workspace, cached after the first call.</summary>
     public async Task<AgentIdentity> IdentityAsync(bool refresh = false, CancellationToken cancellationToken = default)
@@ -291,18 +371,23 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     /// Exchanges the agent's token for one bound to a secured MCP server. <paramref name="serverId"/> is
     /// the MCP server's registered Resource URI (its RFC 8707 resource identifier), for example
     /// <c>https://mcp.example.com/mcp</c>. The token names exactly this one server. It works only at
-    /// that MCP server, and LumoAuth's own API rejects it. A server that requires DPoP needs a
-    /// DPoP-bound exchange.
+    /// that MCP server, and LumoAuth's own API rejects it. With a <see cref="LumoAgentOptions.Dpop"/> signer the
+    /// token is DPoP-bound, as a server with "Require DPoP" needs. To call an MCP server with the official MCP SDK,
+    /// use <see cref="Mcp.McpAuthHandler"/>, which also renews the token.
     /// </summary>
     public Task<string> McpTokenAsync(string serverId, CancellationToken cancellationToken = default)
         => Client.Mcp.TokenAsync(serverId, null, cancellationToken);
 
     /// <summary>
     /// Asks whether this agent may run one tool on a registered MCP server. A deny returns a result
-    /// with <c>Allowed</c> set to false and does not throw. See <see cref="AgentsResource.AuthorizeMcpToolAsync"/>.
+    /// with <c>Allowed</c> set to false and does not throw. See <see cref="AgentsResource.AuthorizeMcpToolAsync(string, string, CancellationToken)"/>.
     /// </summary>
     public Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, CancellationToken cancellationToken = default)
         => Client.Agents.AuthorizeMcpToolAsync(serverId, tool, cancellationToken);
+
+    /// <summary><see cref="AuthorizeMcpToolAsync(string, string, CancellationToken)"/> with per-call options (<c>traceparent</c>).</summary>
+    public Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, AgentCallOptions? options, CancellationToken cancellationToken = default)
+        => Client.Agents.AuthorizeMcpToolAsync(serverId, tool, options, cancellationToken);
 
     // ── Generic requests ──────────────────────────────────────────────
 
@@ -320,5 +405,9 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     {
         Client.Dispose();
         _refreshLock.Dispose();
+        if (_ownsSigner)
+        {
+            _signer?.Dispose();
+        }
     }
 }

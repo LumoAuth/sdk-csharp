@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
@@ -69,6 +70,13 @@ public static class LumoAuthOpenIdConnectExtensions
     /// <paramref name="configure"/> sets is used instead.
     /// <para>A sign-out through this scheme also signs out of the app's session (the handler's sign-in
     /// scheme, the cookie), so <c>HttpContext.SignOutAsync()</c> ends both sessions.</para>
+    /// <para>With <see cref="LumoAuthLoginOptions.UsePushedAuthorization"/> every authorization request is pushed to
+    /// LumoAuth first (RFC 9126): by the handler itself where it has <c>PushedAuthorizationBehavior</c> (ASP.NET Core 9 and
+    /// newer), else by the integration. A FAPI 2 sign-in adds <see cref="LumoAuthLoginOptions.PrivateKey"/>
+    /// (<c>private_key_jwt</c>), <see cref="LumoAuthLoginOptions.UseSignedRequestObject"/> (JAR),
+    /// <see cref="LumoAuthLoginOptions.ResponseMode"/> <c>jwt</c> (JARM) and <see cref="LumoAuthLoginOptions.UseDpop"/>; the
+    /// integration then works in the handler's backchannel and in its message events, and <see cref="LumoAuthSessionTokens"/>
+    /// refreshes the session's tokens the same way.</para>
     /// </remarks>
     public static AuthenticationBuilder AddLumoAuthOpenIdConnect(this AuthenticationBuilder builder, string scheme, Action<OpenIdConnectOptions>? configure = null)
     {
@@ -84,6 +92,27 @@ public static class LumoAuthOpenIdConnectExtensions
             });
         // After every Configure of the app, so that an event handler of the app is kept and runs after this one.
         builder.Services.PostConfigure<OpenIdConnectOptions>(scheme, EndTheAppSessionOnSignOut);
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.TryAddSingleton<LumoAuthSignIn>();
+        builder.Services.Configure<LumoAuthSessionOptions>(o => o.OpenIdConnectScheme = scheme);
+        builder.Services.TryAddScoped(sp => new LumoAuthSessionTokens(
+            sp.GetRequiredService<Microsoft.AspNetCore.Http.IHttpContextAccessor>(), sp.GetRequiredService<LumoAuthSignIn>(),
+            sp.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>(), sp.GetRequiredService<IOptions<LumoAuthSessionOptions>>()));
+        // After the app's own Configure (so that its event handlers run first and the parameters that they add are
+        // pushed too), and before the handler's own post-configuration, which builds the backchannel from its handler.
+        builder.Services.AddOptions<OpenIdConnectOptions>(scheme).PostConfigure<LumoAuthSignIn>((options, signIn) =>
+        {
+            if (signIn.ChangesBackchannel && options.Backchannel is null)
+            {
+                // private_key_jwt, the signed request object and DPoP on the PAR, token and UserInfo requests.
+                options.BackchannelHttpHandler = new LumoAuthBackchannelHandler(signIn, options.BackchannelHttpHandler ?? new HttpClientHandler());
+            }
+            if (signIn.Login.UsePushedAuthorization)
+            {
+                PushedAuthorization.Apply(options, signIn);
+            }
+            AuthorizationResponses.Apply(options, signIn);
+        });
         return builder.AddOpenIdConnect(scheme, "LumoAuth", _ => { });
     }
 
@@ -156,7 +185,7 @@ public static class LumoAuthOpenIdConnectExtensions
         options.ClientId = login.ClientId;
         options.ClientSecret = string.IsNullOrWhiteSpace(login.ClientSecret) ? null : login.ClientSecret;
         options.ResponseType = OpenIdConnectResponseType.Code;
-        options.ResponseMode = OpenIdConnectResponseMode.Query;
+        options.ResponseMode = string.IsNullOrWhiteSpace(login.ResponseMode) ? OpenIdConnectResponseMode.Query : login.ResponseMode;
         options.UsePkce = true;
         options.SaveTokens = login.SaveTokens;
         options.GetClaimsFromUserInfoEndpoint = login.GetClaimsFromUserInfoEndpoint;

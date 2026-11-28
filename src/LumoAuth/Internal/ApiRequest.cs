@@ -77,6 +77,48 @@ public sealed class ApiRequest
         return this;
     }
 
+    /// <summary>
+    /// Client authentication that the transport applies to each attempt of the request, so that a retry (after a
+    /// <c>use_dpop_nonce</c> answer) carries a new client assertion or attestation proof: LumoAuth accepts each
+    /// <c>jti</c> once. <paramref name="issuer"/> gives the audience of an assertion or a proof.
+    /// </summary>
+    public ApiRequest WithClientAuthentication(Models.ClientAuthentication client, Func<string> issuer)
+    {
+        ClientAuth = client ?? throw new ArgumentNullException(nameof(client));
+        ClientAuthIssuer = issuer ?? throw new ArgumentNullException(nameof(issuer));
+        return this;
+    }
+
+    /// <summary>The form and the headers of one attempt: with client authentication, freshly applied.</summary>
+    internal (IReadOnlyDictionary<string, string?>? Form, IReadOnlyDictionary<string, string> Headers) ForAttempt()
+    {
+        if (ClientAuth is null)
+        {
+            return (FormBody, HeaderValues);
+        }
+        var form = FormBody is null
+            ? new Dictionary<string, string?>(StringComparer.Ordinal)
+            : new Dictionary<string, string?>(FormBody, StringComparer.Ordinal);
+        var sink = new ApiRequest();
+        ClientAuth.ApplyTo(form, sink, ClientAuthIssuer!);
+        var headers = new Dictionary<string, string>(_headers, StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in sink.HeaderValues)
+        {
+            headers[name] = value;
+        }
+        return (form, headers);
+    }
+
+    /// <summary>
+    /// Adds a DPoP proof without <c>ath</c> when the transport has a DPoP signer: for the token endpoint, PAR and
+    /// attestation, so that the issued token or code is bound to the key.
+    /// </summary>
+    public ApiRequest WithDpopProof()
+    {
+        WantsDpopProof = true;
+        return this;
+    }
+
     internal object? JsonBody { get; private set; }
     internal bool HasJsonBody { get; private set; }
     internal byte[]? RawBody { get; private set; }
@@ -84,5 +126,8 @@ public sealed class ApiRequest
     internal IReadOnlyDictionary<string, string> QueryParams => _query;
     internal IReadOnlyDictionary<string, string> HeaderValues => _headers;
     internal bool IsNoAuth { get; private set; }
+    internal bool WantsDpopProof { get; private set; }
+    internal Models.ClientAuthentication? ClientAuth { get; private set; }
+    internal Func<string>? ClientAuthIssuer { get; private set; }
     internal TimeSpan? TimeoutOverride { get; private set; }
 }

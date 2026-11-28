@@ -10,6 +10,8 @@ public sealed class LumoAgentOptions
 {
     public const string EnvClientId = "AGENT_CLIENT_ID";
     public const string EnvClientSecret = "AGENT_CLIENT_SECRET";
+    public const string EnvPrivateKey = "AGENT_PRIVATE_KEY";
+    public const string EnvKeyId = "AGENT_KEY_ID";
 
     /// <summary>The LumoAuth instance. Defaults to <c>$LUMOAUTH_URL</c>, then the cloud instance.</summary>
     public string? BaseUrl { get; set; }
@@ -27,8 +29,30 @@ public sealed class LumoAgentOptions
     /// <summary>The agent's OAuth client ID. Defaults to <c>$AGENT_CLIENT_ID</c>.</summary>
     public string? ClientId { get; set; }
 
-    /// <summary>The agent's OAuth client secret. Defaults to <c>$AGENT_CLIENT_SECRET</c>.</summary>
+    /// <summary>The agent's OAuth client secret. Defaults to <c>$AGENT_CLIENT_SECRET</c> (not read when the agent has a private key).</summary>
     public string? ClientSecret { get; set; }
+
+    /// <summary>
+    /// For an agent registered with the <b>Private key JWT</b> identity type: the PEM private key (PKCS#8, SEC 1 or
+    /// PKCS#1; EC, Ed25519 or RSA). The agent then signs a client assertion (RFC 7523) for every token request and has no
+    /// secret. Defaults to <c>$AGENT_PRIVATE_KEY</c>. <see cref="ClientAssertionSigner"/> wins over it.
+    /// </summary>
+    public string? PrivateKey { get; set; }
+
+    /// <summary>The <c>kid</c> of the registered public key, for <see cref="PrivateKey"/>. Defaults to <c>$AGENT_KEY_ID</c>.</summary>
+    public string? KeyId { get; set; }
+
+    /// <summary>The signer of the agent's client assertions, instead of <see cref="PrivateKey"/> (for a key from a store or an HSM-backed <c>ECDsa</c>).</summary>
+    public Jose.ClientAssertionSigner? ClientAssertionSigner { get; set; }
+
+    /// <summary>The audience of the client assertions. Default: the organization's issuer identifier.</summary>
+    public string? Issuer { get; set; }
+
+    /// <summary>
+    /// A DPoP proof signer (RFC 9449), for example <c>DpopProofSigner.Generate()</c>. The agent's token, its MCP tokens and
+    /// every request are then bound to the key; needed for MCP servers registered with "Require DPoP".
+    /// </summary>
+    public Jose.IDpopProofProvider? Dpop { get; set; }
 
     /// <summary>Scopes requested at authentication. Leave empty to receive the agent's registered defaults.</summary>
     public List<string> Scopes { get; set; } = new();

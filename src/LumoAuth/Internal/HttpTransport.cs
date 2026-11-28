@@ -39,6 +39,19 @@ public sealed class HttpTransport
         /// <summary>The organization's custom domain. When it is set, it replaces <see cref="BaseUrl"/> and no path carries <c>/orgs/{orgId}</c>.</summary>
         public string? CustomDomain { get; init; }
 
+        /// <summary>
+        /// A DPoP proof signer (RFC 9449). With it, the bearer token of <see cref="TokenProvider"/> is sent as
+        /// <c>Authorization: DPoP &lt;token&gt;</c> with a proof that carries <c>ath</c>, token-endpoint calls carry a proof, and
+        /// a <c>use_dpop_nonce</c> answer is retried once with the server's nonce.
+        /// </summary>
+        public Jose.IDpopProofProvider? Dpop { get; init; }
+
+        /// <summary>
+        /// The <c>token_type</c> of the current bearer token, when known. With <see cref="Dpop"/> set, a token whose type is
+        /// not <c>DPoP</c> is sent with the Bearer scheme and without a proof. Null means "DPoP-bound".
+        /// </summary>
+        public Func<string?>? BearerTokenType { get; init; }
+
         /// <summary>The credentials show as present or absent, and the headers by name only.</summary>
         private bool PrintMembers(StringBuilder builder)
         {
@@ -46,7 +59,8 @@ public sealed class HttpTransport
                 .Append(", ApiKey = ").Append(Models.ModelHelpers.Presence(ApiKey))
                 .Append(", TokenProvider = ").Append(TokenProvider is null ? "absent" : "present")
                 .Append(", Timeout = ").Append(Timeout).Append(", SkipCertValidation = ").Append(SkipCertValidation)
-                .Append(", Headers = ").Append(Models.ModelHelpers.HeaderNames(Headers)).Append(", UserAgent = ").Append(UserAgent);
+                .Append(", Headers = ").Append(Models.ModelHelpers.HeaderNames(Headers)).Append(", UserAgent = ").Append(UserAgent)
+                .Append(", Dpop = ").Append(Dpop is null ? "absent" : "present");
             return true;
         }
     }
@@ -59,9 +73,12 @@ public sealed class HttpTransport
     private readonly TokenProvider? _tokenProvider;
     private readonly IReadOnlyDictionary<string, string> _headers;
     private readonly string _userAgent;
+    private readonly Func<string?>? _bearerTokenType;
 
     public HttpTransport(Config config)
     {
+        Dpop = config.Dpop;
+        _bearerTokenType = config.BearerTokenType;
         CustomDomain = Internal.CustomDomain.Normalize(config.CustomDomain);
         if (CustomDomain is null && string.IsNullOrWhiteSpace(config.BaseUrl))
         {
@@ -118,6 +135,23 @@ public sealed class HttpTransport
     public string Issuer => CustomDomain ?? BaseUrl + OrgPath("");
 
     public string? ApiKey => _apiKey;
+
+    /// <summary>The DPoP proof signer of this transport, or null (see <see cref="Config.Dpop"/>).</summary>
+    public Jose.IDpopProofProvider? Dpop { get; }
+
+    /// <summary>Whether the current bearer token travels with the DPoP scheme: a signer is set and the token type is DPoP or unknown.</summary>
+    internal bool BearerIsDpopBound
+    {
+        get
+        {
+            if (Dpop is null)
+            {
+                return false;
+            }
+            var type = _bearerTokenType?.Invoke();
+            return type is null || type.Equals(Jose.DpopProofSigner.Scheme, StringComparison.OrdinalIgnoreCase);
+        }
+    }
 
     public HttpClient HttpClient { get; }
 
@@ -274,11 +308,90 @@ public sealed class HttpTransport
             throw new LumoAuthValidationException($"could not build the request for {target}");
         }
 
+        Credential? credential = null;
+        var dpop = Dpop;
+        var withProof = false;
+        string? nonce = null;
+        for (var attempt = 0; ; attempt++)
+        {
+            // Each attempt applies the client authentication again: a retry carries a new assertion or attestation proof.
+            var (form, requestHeaders) = req.ForAttempt();
+            var merged = new Dictionary<string, string>(_headers, StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in requestHeaders)
+            {
+                merged[name] = value;
+            }
+            if (credential is null)
+            {
+                credential = await ResolveCredentialAsync(merged, req, cancellationToken).ConfigureAwait(false);
+                // A DPoP proof goes along with a DPoP-bound bearer token (with ath), and on a token-endpoint style call that asks for one (without).
+                withProof = dpop is not null && (credential.Value.DpopBound || req.WantsDpopProof);
+            }
+            var response = await SendOnceAsync(method, uri, target, req, form, merged, credential.Value, withProof ? dpop : null, nonce, cancellationToken).ConfigureAwait(false);
+            if (!withProof)
+            {
+                return response;
+            }
+            var fresh = response.Headers.TryGetValues(Jose.DpopProofSigner.NonceHeader, out var values) ? values.FirstOrDefault() : null;
+            if (!string.IsNullOrEmpty(fresh))
+            {
+                dpop!.SetNonce(target, fresh);
+            }
+            if (attempt == 0 && !string.IsNullOrEmpty(fresh) && await WantsDpopNonceAsync(response, cancellationToken).ConfigureAwait(false))
+            {
+                // RFC 9449 §8 and §9: the server asks for a proof with its nonce. One retry, with the same body.
+                response.Dispose();
+                nonce = fresh;
+                continue;
+            }
+            return response;
+        }
+    }
+
+    /// <summary>The credential of a request: a bearer token (DPoP-bound or not), an API key, or nothing.</summary>
+    private readonly record struct Credential(string? Bearer, bool DpopBound, string? ApiKey);
+
+    private async ValueTask<Credential> ResolveCredentialAsync(Dictionary<string, string> present, ApiRequest req, CancellationToken cancellationToken)
+    {
+        if (req.IsNoAuth || present.ContainsKey("Authorization") || present.ContainsKey("X-API-Key"))
+        {
+            return default;
+        }
+        var bearer = await GetBearerTokenAsync(cancellationToken).ConfigureAwait(false);
+        if (bearer is not null)
+        {
+            return new Credential(bearer, BearerIsDpopBound, null);
+        }
+        // API keys travel in X-API-Key, leaving Authorization free for bearer tokens. Sending both is a server-side error.
+        return new Credential(null, false, _apiKey);
+    }
+
+    /// <summary>Whether an answer asks for a DPoP retry with a nonce: 400 <c>use_dpop_nonce</c> (token endpoint) or 401 whose challenge names it.</summary>
+    private static async Task<bool> WantsDpopNonceAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var status = (int)response.StatusCode;
+        if (status == 401)
+        {
+            return response.Headers.WwwAuthenticate.Any(h => h.ToString().Contains(Jose.DpopProofSigner.UseDpopNonce, StringComparison.OrdinalIgnoreCase));
+        }
+        if (status != 400)
+        {
+            return false;
+        }
+        // Buffered, so that the caller can still read the body when this is not a nonce request.
+        await response.Content.LoadIntoBufferAsync().ConfigureAwait(false);
+        var body = ParseBody(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
+        return Json.GetString(body, "error") == Jose.DpopProofSigner.UseDpopNonce;
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(string method, Uri uri, string target, ApiRequest req, IReadOnlyDictionary<string, string?>? form,
+        Dictionary<string, string> merged, Credential credential, Jose.IDpopProofProvider? dpop, string? nonce, CancellationToken cancellationToken)
+    {
         using var message = new HttpRequestMessage(new HttpMethod(method.ToUpperInvariant()), uri);
         string? contentType = null;
-        if (req.FormBody is not null)
+        if (form is not null)
         {
-            message.Content = new StringContent(FormEncode(req.FormBody), Encoding.UTF8, "application/x-www-form-urlencoded");
+            message.Content = new StringContent(FormEncode(form), Encoding.UTF8, "application/x-www-form-urlencoded");
             contentType = "application/x-www-form-urlencoded";
         }
         else if (req.RawBody is not null)
@@ -297,11 +410,6 @@ public sealed class HttpTransport
         message.Headers.TryAddWithoutValidation("Accept", "application/json");
         message.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
 
-        var merged = new Dictionary<string, string>(_headers, StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, value) in req.HeaderValues)
-        {
-            merged[name] = value;
-        }
         foreach (var (name, value) in merged)
         {
             if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
@@ -320,7 +428,27 @@ public sealed class HttpTransport
             }
             SetHeader(message, name, value);
         }
-        await InjectCredentialsAsync(message, merged, req, cancellationToken).ConfigureAwait(false);
+        if (credential.Bearer is { } bearer)
+        {
+            if (credential.DpopBound && dpop is not null)
+            {
+                message.Headers.Authorization = new AuthenticationHeaderValue(Jose.DpopProofSigner.Scheme, bearer);
+                SetHeader(message, "DPoP", dpop.CreateProof(method, target, bearer, nonce));
+            }
+            else
+            {
+                message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            }
+        }
+        else if (credential.ApiKey is { } apiKey)
+        {
+            message.Headers.TryAddWithoutValidation("X-API-Key", apiKey);
+        }
+        if (dpop is not null && credential.Bearer is null)
+        {
+            // A token-endpoint style proof: no ath. Client authentication (HTTP Basic, form fields) stays as it is.
+            SetHeader(message, "DPoP", dpop.CreateProof(method, target, null, nonce));
+        }
 
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(req.TimeoutOverride ?? Timeout);
@@ -345,27 +473,6 @@ public sealed class HttpTransport
         {
             message.Content.Headers.Remove(name);
             message.Content.Headers.TryAddWithoutValidation(name, value);
-        }
-    }
-
-    /// <summary>Adds exactly one credential header, unless the caller supplied one or asked for none.</summary>
-    private async ValueTask InjectCredentialsAsync(HttpRequestMessage message, Dictionary<string, string> present, ApiRequest req, CancellationToken cancellationToken)
-    {
-        if (req.IsNoAuth || present.ContainsKey("Authorization") || present.ContainsKey("X-API-Key"))
-        {
-            return;
-        }
-        var bearer = await GetBearerTokenAsync(cancellationToken).ConfigureAwait(false);
-        if (bearer is not null)
-        {
-            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
-            return;
-        }
-        if (_apiKey is not null)
-        {
-            // API keys travel in X-API-Key, leaving Authorization free for bearer tokens.
-            // Sending both is a server-side error.
-            message.Headers.TryAddWithoutValidation("X-API-Key", _apiKey);
         }
     }
 

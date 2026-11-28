@@ -42,16 +42,40 @@ public sealed class ServerSideStateDataFormat : ISecureDataFormat<Authentication
 
     public string Protect(AuthenticationProperties data) => Protect(data, null);
 
+    /// <summary>The item of the sign-in data that holds a key chosen before <see cref="Protect(AuthenticationProperties)"/>.</summary>
+    internal const string ReservedKeyItem = ".lumoauth.state";
+
+    /// <summary>The item that marks reserved sign-in data whose <c>state</c> travels in a pushed request only.</summary>
+    internal const string PushedItem = ".lumoauth.state.pushed";
+
+    /// <summary>
+    /// Chooses the key under which the next <see cref="Protect(AuthenticationProperties)"/> keeps these sign-in data, for a
+    /// pushed authorization request that carries the <c>state</c> before the handler protects the data. That
+    /// <c>Protect</c> then returns null: the key travels in the pushed request only, and the redirect carries no
+    /// <c>state</c> (a FAPI client may send nothing but <c>client_id</c> and <c>request_uri</c> to the authorization endpoint).
+    /// </summary>
+    public string ReserveForPushedRequest(AuthenticationProperties data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        var key = NewKey();
+        data.Items[ReservedKeyItem] = key;
+        data.Items[PushedItem] = "1";
+        return key;
+    }
+
     public string Protect(AuthenticationProperties data, string? purpose)
     {
         ArgumentNullException.ThrowIfNull(data);
-        var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(KeyBytes)).ToLowerInvariant();
+        var key = data.Items.TryGetValue(ReservedKeyItem, out var reserved) && IsKey(reserved) ? reserved! : NewKey();
+        var pushed = data.Items.Remove(PushedItem) && key == reserved;
+        data.Items.Remove(ReservedKeyItem);
         var lifetime = _lifetime();
         _cache.SetString(CacheKeyPrefix + key, _protected.Protect(data, purpose), new DistributedCacheEntryOptions
         {
             AbsoluteExpirationRelativeToNow = lifetime > TimeSpan.Zero ? lifetime : TimeSpan.FromMinutes(15),
         });
-        return key;
+        // A pushed request carried the key already: the handler then sends no state through the browser.
+        return pushed ? null! : key;
     }
 
     public AuthenticationProperties? Unprotect(string? protectedText) => Unprotect(protectedText, null);
@@ -72,6 +96,8 @@ public sealed class ServerSideStateDataFormat : ISecureDataFormat<Authentication
         _cache.Remove(cacheKey);
         return _protected.Unprotect(stored, purpose);
     }
+
+    private static string NewKey() => Convert.ToHexString(RandomNumberGenerator.GetBytes(KeyBytes)).ToLowerInvariant();
 
     private static bool IsKey(string? text)
     {

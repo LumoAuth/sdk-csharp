@@ -54,7 +54,15 @@ public sealed class AgentsResource
                ?? throw new LumoAuthValidationException("the usage endpoint returned no body");
     }
 
-    public async Task<AgentAskResult> AskAsync(string action, object? context = null, CancellationToken cancellationToken = default)
+    public Task<AgentAskResult> AskAsync(string action, object? context = null, CancellationToken cancellationToken = default)
+        => AskAsync(action, context, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="AskAsync(string, object?, CancellationToken)"/> with per-call options:
+    /// <see cref="AgentCallOptions.Traceparent"/> sends the W3C <c>traceparent</c> header, so the audit entries of the
+    /// decision carry the caller's trace ID.
+    /// </summary>
+    public async Task<AgentAskResult> AskAsync(string action, object? context, AgentCallOptions? options, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(action))
         {
@@ -65,14 +73,93 @@ public sealed class AgentsResource
         {
             body["context"] = context;
         }
-        return await _http.CallAsync<AgentAskResult>(Routes.AgentsAsk, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
+        var request = ApiRequest.Json(body).Header("traceparent", options?.TraceparentHeader());
+        return await _http.CallAsync<AgentAskResult>(Routes.AgentsAsk, null, request, cancellationToken).ConfigureAwait(false)
                ?? throw new LumoAuthValidationException("the ask endpoint returned no body");
     }
 
-    /// <summary><see cref="AskAsync"/> reduced to a boolean.</summary>
-    public async Task<bool> IsAllowedAsync(string action, object? context = null, CancellationToken cancellationToken = default)
+    /// <summary><see cref="AskAsync(string, object?, CancellationToken)"/> reduced to a boolean.</summary>
+    public Task<bool> IsAllowedAsync(string action, object? context = null, CancellationToken cancellationToken = default)
+        => IsAllowedAsync(action, context, null, cancellationToken);
+
+    /// <summary><see cref="AskAsync(string, object?, AgentCallOptions?, CancellationToken)"/> reduced to a boolean.</summary>
+    public async Task<bool> IsAllowedAsync(string action, object? context, AgentCallOptions? options, CancellationToken cancellationToken = default)
     {
-        return (await AskAsync(action, context, cancellationToken).ConfigureAwait(false)).Allowed;
+        return (await AskAsync(action, context, options, cancellationToken).ConfigureAwait(false)).Allowed;
+    }
+
+    // ── Token vault ───────────────────────────────────────────────────
+
+    /// <summary>
+    /// The token vault connections that the calling agent may use (Google, Slack, GitHub, a custom provider, …), with the
+    /// state of their credentials. No secret is part of the answer. Agent credentials only.
+    /// </summary>
+    public async Task<AgentConnections> ListConnectionsAsync(CancellationToken cancellationToken = default)
+    {
+        return await _http.CallAsync<AgentConnections>(Routes.AgentsListConnections, null, null, cancellationToken).ConfigureAwait(false)
+               ?? throw new LumoAuthValidationException("the connections endpoint returned no body");
+    }
+
+    /// <summary>
+    /// A live access token of an outside provider from the token vault. For a user-delegated connection, name the user
+    /// (<paramref name="userId"/>: the user ID or email): LumoAuth gives the token only when that user allowed this agent on
+    /// their linked account, and the agent may act for users. For a machine connection, leave it out.
+    /// <para>Refusals keep LumoAuth's code: <see cref="LumoAuthNotFoundException"/> with <c>grant_not_found</c> (the user has not
+    /// linked the account) or <c>connection_not_found</c>; <see cref="LumoAuthPermissionDeniedException"/> with
+    /// <c>agent_not_allowed</c>, <c>delegation_not_allowed</c>, <c>delegation_not_permitted</c> or <c>insufficient_scope</c> (a
+    /// narrowed agent token); <see cref="LumoAuthApiException"/> 409 with <c>grant_revoked</c>, <c>grant_expired</c> or
+    /// <c>refresh_failed</c> (the user must link again). Never log the token.</para>
+    /// </summary>
+    public async Task<ConnectionToken> GetConnectionTokenAsync(string connectionId, string? userId = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(connectionId))
+        {
+            throw new LumoAuthValidationException("a connection ID is required (conn_...)");
+        }
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(userId))
+        {
+            body["user_id"] = userId;
+        }
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["connectionId"] = connectionId };
+        var token = await _http.CallAsync<ConnectionToken>(Routes.AgentsGetConnectionToken, parameters, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false);
+        if (token is null || string.IsNullOrWhiteSpace(token.AccessToken))
+        {
+            throw new LumoAuthValidationException("the connection token endpoint returned no access_token");
+        }
+        return token;
+    }
+
+    // ── Workload attestation ──────────────────────────────────────────
+
+    /// <summary>
+    /// Workload attestation (<c>POST /agents/{agentId}/attest</c>): the agent's runtime presents a cloud-issued OIDC token
+    /// and gets a 15-minute access token for the agent, with no client secret in the environment. No client credential
+    /// is sent (the attestation token is the credential), so a client with <c>CredentialOptional</c> is enough. With a
+    /// DPoP signer in the options the request carries a proof (one retry on <c>use_dpop_nonce</c>) and the token is bound
+    /// to its key (<c>TokenType == "DPoP"</c>). A refused attestation is <see cref="LumoAuthAuthenticationException"/>
+    /// (<c>attestation_rejected</c>); a spent budget <see cref="LumoAuthBudgetExceededException"/>.
+    /// </summary>
+    public async Task<WorkloadAttestation> AttestAsync(WorkloadAttestationRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.AgentId) || string.IsNullOrWhiteSpace(request.AttestationToken))
+        {
+            throw new LumoAuthValidationException("the agent ID and the attestation token are required");
+        }
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal) { ["attestation_token"] = request.AttestationToken };
+        var scope = ModelHelpers.JoinScopes(request.Scopes.Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (scope.Length > 0)
+        {
+            body["scope"] = scope;
+        }
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["agentId"] = request.AgentId };
+        var result = await _http.CallAsync<WorkloadAttestation>(Routes.AgentsAttest, parameters, ApiRequest.Json(body).NoAuth().WithDpopProof(), cancellationToken).ConfigureAwait(false);
+        if (result is null || string.IsNullOrWhiteSpace(result.AccessToken))
+        {
+            throw new LumoAuthValidationException("the attestation endpoint returned no access_token");
+        }
+        return result;
     }
 
     /// <summary>
@@ -98,11 +185,15 @@ public sealed class AgentsResource
     /// <param name="tool">The tool name.</param>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <exception cref="LumoAuthValidationException">an argument is empty or malformed; no request is sent</exception>
-    public async Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, CancellationToken cancellationToken = default)
+    public Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, CancellationToken cancellationToken = default)
+        => AuthorizeMcpToolAsync(serverId, tool, null, cancellationToken);
+
+    /// <summary><see cref="AuthorizeMcpToolAsync(string, string, CancellationToken)"/> with per-call options (<c>traceparent</c>).</summary>
+    public async Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, AgentCallOptions? options, CancellationToken cancellationToken = default)
     {
         McpResource.ValidateToolTarget(serverId, tool);
         var body = new Dictionary<string, object?>(StringComparer.Ordinal) { ["server_id"] = serverId, ["tool"] = tool };
-        var element = await McpResource.DecisionAsync(_http, Routes.AgentsAuthorizeMcpTool, null, body, cancellationToken).ConfigureAwait(false);
+        var element = await McpResource.DecisionAsync(_http, Routes.AgentsAuthorizeMcpTool, null, body, cancellationToken, options?.TraceparentHeader()).ConfigureAwait(false);
         return Json.Convert<AgentMcpToolDecision>(element, Routes.AgentsAuthorizeMcpTool)
                ?? throw new LumoAuthValidationException("the agent MCP authorize endpoint returned no body");
     }

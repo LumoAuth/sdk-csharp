@@ -11,9 +11,10 @@ namespace LumoAuth.Resources;
 /// (RFC 8693 token exchange). The token names exactly one MCP server. The server ID is the
 /// server's registered Resource URI (its RFC 8707 resource identifier), and the SDK sends it as
 /// <c>resource</c> (and as <c>audience</c>, which LumoAuth ignores). LumoAuth sets the token's <c>aud</c> from <c>resource</c> only. The token works only at
-/// that MCP server, and LumoAuth's own API rejects it. A server that requires DPoP needs a
-/// DPoP-bound exchange, which this helper does not do. Plain <c>http</c> works only for localhost and
-/// private hosts.</para>
+/// that MCP server, and LumoAuth's own API rejects it. With a DPoP signer in the client's options the exchange
+/// carries a proof and the token is bound to its key (<c>TokenType == "DPoP"</c>), as a server that requires DPoP
+/// needs. Plain <c>http</c> works only for localhost and private hosts. <see cref="Mcp.McpAuthHandler"/> puts the
+/// token on the requests of the official MCP SDK.</para>
 /// <code>
 /// string token = await lumo.Mcp.TokenAsync("https://mcp.example.com/mcp");
 /// </code>
@@ -131,11 +132,11 @@ public sealed class McpResource
     /// Calls a per-tool route and returns the decision body. A 403 whose JSON body has
     /// <c>"allowed": false</c> is a deny decision and is returned. Every other error status throws as usual.
     /// </summary>
-    internal static async Task<JsonElement?> DecisionAsync(HttpTransport http, string route, IReadOnlyDictionary<string, string>? parameters, object body, CancellationToken cancellationToken)
+    internal static async Task<JsonElement?> DecisionAsync(HttpTransport http, string route, IReadOnlyDictionary<string, string>? parameters, object body, CancellationToken cancellationToken, string? traceparent = null)
     {
         try
         {
-            return await http.CallElementAsync(route, parameters, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false);
+            return await http.CallElementAsync(route, parameters, ApiRequest.Json(body).Header("traceparent", traceparent), cancellationToken).ConfigureAwait(false);
         }
         catch (LumoAuthPermissionDeniedException e) when (e.StatusCode == 403
                                                           && e.Body is { ValueKind: JsonValueKind.Object } denied

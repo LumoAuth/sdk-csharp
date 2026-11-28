@@ -23,16 +23,35 @@ public class LumoAuthApiException : LumoAuthException
         Body = body;
     }
 
+    /// <summary>The OAuth error of a failed client authentication (RFC 6749 §5.2).</summary>
+    public const string InvalidClient = "invalid_client";
+
+    /// <summary>The OAuth error of a client that may not use a grant or a flow.</summary>
+    public const string UnauthorizedClient = "unauthorized_client";
+
+    /// <summary>The OAuth error of a refused request.</summary>
+    public const string AccessDenied = "access_denied";
+
     /// <summary>
     /// Builds the subclass matching the status (401, 403, 404, 429) or a plain API exception. A body code that
-    /// names a more specific error wins over the status: <c>budget_exceeded</c> gives a
-    /// <see cref="LumoAuthBudgetExceededException"/>, which is a <see cref="LumoAuthRateLimitException"/>.
+    /// names a more specific error wins over the status, whatever the status is (the contract's <c>body_code_map</c>):
+    /// <c>budget_exceeded</c> gives a <see cref="LumoAuthBudgetExceededException"/> (a <see cref="LumoAuthRateLimitException"/>),
+    /// <c>invalid_client</c> a <see cref="LumoAuthAuthenticationException"/>, and <c>unauthorized_client</c> and
+    /// <c>access_denied</c> a <see cref="LumoAuthPermissionDeniedException"/>. OAuth endpoints answer the last two with
+    /// 400 (RFC 6749 §5.2), so the class does not change with the status.
     /// </summary>
     public static LumoAuthApiException Create(int statusCode, string? code, string message, JsonElement? body, TimeSpan? retryAfter = null)
     {
-        if (string.Equals(code, LumoAuthBudgetExceededException.BodyCode, StringComparison.Ordinal))
+        switch (code)
         {
-            return new LumoAuthBudgetExceededException(statusCode, code, message, body, retryAfter);
+            case LumoAuthBudgetExceededException.BodyCode:
+                return new LumoAuthBudgetExceededException(statusCode, code, message, body, retryAfter);
+            case InvalidClient:
+                // The client's own credential failed: one class for 401 (with WWW-Authenticate) and for 400.
+                return new LumoAuthAuthenticationException(statusCode, code, message, body);
+            case UnauthorizedClient:
+            case AccessDenied:
+                return new LumoAuthPermissionDeniedException(statusCode, code, message, body);
         }
         return statusCode switch
         {
