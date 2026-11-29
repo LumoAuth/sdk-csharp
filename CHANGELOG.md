@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.0 — 2026-11-28
+
 - **New:** device authorization grant (RFC 8628): `lumo.Auth.DeviceAuthorizationAsync` and
   `PollDeviceTokenAsync`. Polling waits the server's interval (5 seconds by default), adds 5 seconds
   on `slow_down`, keeps polling on `authorization_pending` and stops at the deadline; `access_denied`
