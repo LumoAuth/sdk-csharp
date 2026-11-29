@@ -237,6 +237,25 @@ public sealed class LumoAuthClient : IDisposable
         });
     }
 
+    /// <summary>
+    /// A client with the same connection settings and no credential, whose token calls carry proofs of <paramref name="dpop"/>
+    /// (null: none). For the token-endpoint calls of a sign-in, which authenticate the application, never the client's
+    /// credential. It shares this client's <see cref="System.Net.Http.HttpClient"/>.
+    /// </summary>
+    internal LumoAuthClient ForTokenCalls(Jose.IDpopProofProvider? dpop)
+    {
+        return new LumoAuthClient(new LumoAuthOptions
+        {
+            BaseUrl = BaseUrl,
+            OrgId = OrgId,
+            CustomDomain = CustomDomain,
+            CredentialOptional = true,
+            HttpClient = _http.HttpClient,
+            Timeout = _http.Timeout,
+            Dpop = dpop,
+        });
+    }
+
     /// <summary>Disposes the <see cref="System.Net.Http.HttpClient"/> only when the SDK created it; a client you supplied is left alone.</summary>
     public void Dispose()
     {

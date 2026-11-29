@@ -24,6 +24,9 @@ public sealed record DeviceAuthorizationRequest
     /// <summary>The RFC 8707 resource indicator of the API that the token is for.</summary>
     public string? Resource { get; init; }
 
+    /// <summary>What the user is asked to approve (RFC 9396), as objects with a <c>type</c>. See <see cref="AuthorizationDetails"/>.</summary>
+    public IReadOnlyList<object> AuthorizationDetails { get; init; } = Array.Empty<object>();
+
     /// <summary>How a confidential client authenticates (as at the token endpoint).</summary>
     public ClientAuthentication? Client { get; init; }
 }
@@ -132,7 +135,11 @@ public sealed record BackchannelAuthenticationRequest
     /// <summary>The requested authentication context classes, space-separated.</summary>
     public string? AcrValues { get; init; }
 
-    /// <summary>More form parameters, for example <c>authorization_details</c> as JSON text.</summary>
+    /// <summary>
+    /// More form parameters. <c>authorization_details</c> is refused here: LumoAuth does not read it on an application's
+    /// CIBA request (only an agent's approval request carries it, see <c>LumoAgent.Approvals.RequireAsync</c>), so it would be
+    /// ignored without an error.
+    /// </summary>
     public IReadOnlyDictionary<string, string> Extra { get; init; } = new Dictionary<string, string>();
 
     private bool PrintMembers(StringBuilder builder)
@@ -193,6 +200,9 @@ public sealed record TokenIntrospection : IRawPayload<TokenIntrospection>
 
     /// <summary>The RFC 8693 actor of a delegated token, with earlier actors nested under <c>act</c>.</summary>
     [JsonPropertyName("act")] public JsonElement? Act { get; init; }
+
+    /// <summary>What the token's user approved (RFC 9396), when the token carries it; every member kept.</summary>
+    [JsonPropertyName("authorization_details"), JsonConverter(typeof(ObjectListConverter))] public IReadOnlyList<JsonElement> AuthorizationDetails { get; init; } = Array.Empty<JsonElement>();
 
     [JsonIgnore] public JsonElement Raw { get; init; }
 
@@ -423,5 +433,67 @@ internal static class OAuthFlowRules
         {
             throw new LumoAuthValidationException("name the user with exactly one of LoginHint, IdTokenHint or LoginHintToken");
         }
+    }
+}
+
+// ── authorization_details (RFC 9396) ─────────────────────────────────
+
+/// <summary>
+/// Rich authorization requests (RFC 9396): what a user is asked to approve, as a list of objects that each name a
+/// <c>type</c>, for example <c>new { type = "payment_initiation", actions = new[] { "initiate" }, identifier = "INV-2026-11-28" }</c>.
+/// The SDK checks only that the list holds objects with a non-empty string <c>type</c>; LumoAuth checks the types.
+/// </summary>
+public static class AuthorizationDetails
+{
+    /// <summary>The request and claim parameter name.</summary>
+    public const string Parameter = "authorization_details";
+
+    /// <summary>The list as a JSON array, or null when it is empty.</summary>
+    /// <exception cref="LumoAuthValidationException">an entry is not an object with a non-empty string <c>type</c></exception>
+    public static JsonElement? ToJson(IEnumerable<object>? details)
+    {
+        var list = details?.ToArray() ?? Array.Empty<object>();
+        if (list.Length == 0)
+        {
+            return null;
+        }
+        var elements = list.Select(d => d is JsonElement e ? e : Internal.Json.ToElement(d)).ToArray();
+        for (var i = 0; i < elements.Length; i++)
+        {
+            if (elements[i].ValueKind != JsonValueKind.Object
+                || !elements[i].TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(type.GetString()))
+            {
+                throw new LumoAuthValidationException($"authorization_details[{i}] must be an object with a non-empty string \"type\"");
+            }
+        }
+        return Internal.Json.ToElement(elements);
+    }
+
+    /// <summary>The list as the JSON text of a query or form parameter, or null when it is empty.</summary>
+    public static string? ToParameter(IEnumerable<object>? details) => ToJson(details) is { } json ? json.GetRawText() : null;
+}
+
+/// <summary>Reads a JSON array of objects as a list of elements (unknown members kept); anything else reads as an empty list.</summary>
+internal sealed class ObjectListConverter : JsonConverter<IReadOnlyList<JsonElement>>
+{
+    public override bool HandleNull => true;
+
+    public override IReadOnlyList<JsonElement> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        var value = document.RootElement;
+        return value.ValueKind == JsonValueKind.Array
+            ? value.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.Object).Select(v => v.Clone()).ToArray()
+            : Array.Empty<JsonElement>();
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<JsonElement> value, JsonSerializerOptions options)
+    {
+        writer.WriteStartArray();
+        foreach (var item in value)
+        {
+            item.WriteTo(writer);
+        }
+        writer.WriteEndArray();
     }
 }

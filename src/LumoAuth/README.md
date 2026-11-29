@@ -3,7 +3,7 @@
 The official [LumoAuth](https://lumoauth.dev) SDK for .NET 8 and newer. It lets .NET code ask whether a user or an AI agent may do something, and act on the answer:
 
 - **Authorization checks:** role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC).
-- **Sign-in:** OAuth 2.1 and OpenID Connect, including an authorization-code flow with PKCE, pushed and signed requests (PAR, JAR, JARM), the device grant, CIBA, introspection, client registration, and client authentication with a key (`private_key_jwt`) or an attestation.
+- **Sign-in:** OAuth 2.1 and OpenID Connect, including an authorization-code flow with PKCE, pushed and signed requests (PAR, JAR, JARM), FAPI 2 with DPoP-bound tokens, `authorization_details` (RFC 9396), the device grant, CIBA, introspection, client registration, and client authentication with a key (`private_key_jwt`) or an attestation.
 - **AI agents:** capabilities, budgets, human approvals, Just-in-Time (JIT) permissions, delegation, the token vault, workload attestation, MCP tokens (with a handler for the official MCP SDK), MCP tool checks, DPoP-bound tokens and AAuth request signing.
 - **Resource servers:** local verification of access tokens (`at+jwt`, with DPoP) and of JIT tokens.
 

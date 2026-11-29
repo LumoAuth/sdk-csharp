@@ -4,7 +4,7 @@
 
 - **Dependency injection** from `appsettings.json` and `LUMOAUTH_*` environment variables.
 - **A bearer authentication scheme** that turns LumoAuth access tokens into a `ClaimsPrincipal`.
-- **OpenID Connect sign-in** with a cookie session, for web apps.
+- **OpenID Connect sign-in** with a cookie session, for web apps, including FAPI 2. `MapLumoAuthSignOut()` adds a sign-out route that other sites cannot trigger.
 - **Authorization** with `[RequirePermission]`, `[RequireRelation]` and `[RequireAbac]`, and `ILumoAuthorization` for checks inside handlers.
 - **A health check** for your LumoAuth organization.
 - **Routes for personal agents** with `[RequirePoppySession]`: LumoAuth verifies each request before your handler runs.
@@ -47,6 +47,7 @@ app.UseAuthorization();
 app.MapPost("/invoices/{id}/approve", Approve).RequirePermission("invoice.approve");
 app.MapGet("/documents/{id}", GetDocument).RequireRelation("viewer", "document:{id}");
 app.MapHealthChecks("/health");
+// app.MapLumoAuthSignOut();                                                            // web apps: GET and POST /logout
 ```
 
 ## Configuration

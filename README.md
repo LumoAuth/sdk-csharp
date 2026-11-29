@@ -36,6 +36,7 @@ Every call is `async` and accepts a `CancellationToken`. Requests and responses 
   - [Sign users in](#sign-users-in)
   - [Sign in on a device without a browser](#sign-in-on-a-device-without-a-browser)
   - [Push and sign the authorization request (PAR, JAR, JARM)](#push-and-sign-the-authorization-request-par-jar-jarm)
+  - [Ask the user to approve one action (`authorization_details`)](#ask-the-user-to-approve-one-action-authorization_details)
   - [Let a user approve a sign-in on another device (CIBA)](#let-a-user-approve-a-sign-in-on-another-device-ciba)
   - [Authenticate an application with a key or an attestation](#authenticate-an-application-with-a-key-or-an-attestation)
   - [Introspect a token](#introspect-a-token)
@@ -477,6 +478,31 @@ await flow.RevokeAsync(user);                                       // on sign-o
 
 `SanitizeReturnTo` accepts only local paths, so a `returnTo` value cannot send the user to another site.
 
+An application with a FAPI 2 profile (**FAPI 2.0 Message Signing** in the portal) needs a pushed and signed request, a key instead of a secret, a signed answer and DPoP-bound tokens. `AuthorizationCodeFlow` does all of it. Start the login with `StartAsync`, because the flow calls LumoAuth before the browser goes there:
+
+```csharp
+using var signer = ClientAssertionSigner.FromPem(privateKeyPem, keyId: "app-2026-11");   // its public JWK is on the application
+using var dpop = DpopProofSigner.Generate();                                              // or FromPem, to share it across servers
+
+var flow = new AuthorizationCodeFlow(lumo, clientId, "https://app.example.com/callback")
+{
+    Client = ClientAuthentication.PrivateKeyJwt(clientId, signer),
+    UsePushedAuthorization = true,
+    RequestObjectKey = signer.Key,
+    ResponseMode = "jwt",
+    Dpop = dpop,
+    Scope = "openid profile email offline_access",
+};
+AuthorizationCodeFlow.PendingLogin pending = await flow.StartAsync(returnTo);   // the URL carries only client_id and request_uri
+```
+
+- `Client` authenticates the pushed request, the code exchange, the refresh and the revocation. The flow signs a new assertion for each request.
+- With `ResponseMode` `jwt`, `query.jwt` or `form_post.jwt`, the callback carries one signed `response` parameter. `CompleteAsync` verifies it before it uses the code and the state. An answer that is not signed fails with `LumoAuthTokenException`. With a `form_post` mode, pass the posted form instead of the query.
+- With `Dpop`, the pushed request, the code exchange, the refresh and UserInfo carry DPoP proofs, so the user's tokens are bound to the key. LumoAuth may ask for a nonce (`use_dpop_nonce`). The flow then retries once, with a new assertion. `ClientFor(user)` sends the bound token with the DPoP scheme and a proof.
+- `RefreshAsync` keeps the refresh token and the ID token when LumoAuth's answer has none, so a later sign-out can still send `id_token_hint`.
+
+Without a `*.jwt` mode, `CompleteAsync` refuses an `iss` parameter that names another issuer (RFC 9207).
+
 The lower-level token calls are on `lumo.Auth`:
 
 ```csharp
@@ -546,6 +572,49 @@ TokenResponse tokens = await lumo.Auth.ExchangeCodeAsync(new CodeExchangeRequest
 ```
 
 The check reads the organization's keys from its discovery document and keeps them. It refuses `alg: none` and HMAC, a signature that does not verify, another `iss`, an `aud` that is not your client ID, an expired response, a JWT without `code` or `error`, and another `state`. A refusal is a `LumoAuthTokenException` whose `Reason` names the check.
+
+### Ask the user to approve one action (`authorization_details`)
+
+A scope such as `payments` is broad. With `authorization_details` (RFC 9396), the sign-in names the exact action, for example the payment of one invoice, and the person approves that action. Each entry is an object with a `type` and the RFC 9396 fields that the type allows: `actions`, `locations`, `datatypes`, `identifier` and `privileges`. The organization defines its types, and each application may ask only for the types that it allows.
+
+```csharp
+object[] details =
+[
+    new { type = "payment_initiation", actions = new[] { "initiate" }, locations = new[] { "https://bank.example/payments" }, identifier = "INV-2026-11-28" },
+];
+var request = new AuthorizationUrlRequest(clientId, redirectUri) { State = state, CodeChallenge = pkce.Challenge, AuthorizationDetails = details };
+```
+
+Every call that starts a user authorization takes the same list:
+
+| Call | Where it sends the list |
+|---|---|
+| `AuthorizationUrl(request)`, `PushAuthorizationRequestAsync(request, …)` | a query or form parameter, as JSON text |
+| `CreateRequestObject(request, …)` | a JSON array claim in the signed request object |
+| `DeviceAuthorizationRequest.AuthorizationDetails` | a form parameter, as JSON text |
+| `AuthorizationCodeFlow.AuthorizationDetails` (every login), or `StartAsync(returnTo, details)` (one login) | the authorization request, pushed or not |
+| ASP.NET Core: `LoginOptions.AuthorizationDetails` (every sign-in), or `properties.SetAuthorizationDetails(details)` on the challenge (one sign-in) | the authorization request, pushed or not |
+
+An application's CIBA request (`BackchannelAuthorizeAsync`) does not take the list: LumoAuth would ignore it there, so the SDK refuses `authorization_details` in its `Extra` parameters. To ask a person to approve one action of an agent, use [an approval request](#ask-a-human-for-approval).
+
+The SDK checks only that each entry is an object with a non-empty string `type`, and throws `LumoAuthValidationException` before it sends anything otherwise. LumoAuth checks the rest. An empty list sends nothing.
+
+What the person approved comes back in `TokenResponse.AuthorizationDetails`, `TokenIntrospection.AuthorizationDetails` and the access-token verifier's `AccessTokenClaims.AuthorizationDetails`. Each is a list of `JsonElement` objects that keeps every field, also the ones that the SDK does not know. Check these entries, not the ones that you asked for, before you act.
+
+A refresh keeps the whole approval. To get a token for part of it, name that part:
+
+```csharp
+var forPayment = await flow.RefreshAsync(user, [details[0]]);          // or RefreshTokenRequest.AuthorizationDetails
+var plain = await flow.RefreshAsync(user, Array.Empty<object>());      // a token without authorization_details
+```
+
+`CodeExchangeRequest.AuthorizationDetails` works the same for the code exchange. Leave the property null to get everything that the person approved.
+
+LumoAuth refuses an unknown type, a type that the application may not ask for, a field that the type does not allow, and a refresh that asks for more than the person approved. The error code is `invalid_authorization_details`:
+
+- A call to LumoAuth (PAR, device authorization, a token request) throws `LumoAuthApiException` with that `Code` and `StatusCode` 400.
+- At the authorization endpoint, LumoAuth sends the browser back with the error, and `CompleteAsync` throws `LumoAuthAuthenticationException` with that `Code`.
+- In ASP.NET Core with pushed requests, the sign-in does not start. The browser gets 502, and the log names the error code.
 
 ### Let a user approve a sign-in on another device (CIBA)
 
@@ -725,13 +794,24 @@ LumoAuth accepts a `state` of at most 255 characters. So the handler keeps its s
 
 To sign out, call `SignOutAsync` with no scheme (or with `LumoAuthDefaults.OpenIdConnectScheme`). It ends both sessions: it removes the app's cookie, then sends the browser to LumoAuth, which ends its own session and sends the browser back to `https://your-app/signout-callback-lumoauth`. Add that address to the application's **Post-logout redirect URIs** in the portal (**Configuration** tab, **Logout** section). Otherwise the person stays on LumoAuth's "You have been logged out" page.
 
+`MapLumoAuthSignOut` adds a sign-out route that does this, and that another site cannot trigger:
+
 ```csharp
-app.MapPost("/logout", (HttpContext context) => context.SignOutAsync(new AuthenticationProperties { RedirectUri = "/" }));
+app.MapLumoAuthSignOut();                                   // GET and POST /logout
+app.MapLumoAuthSignOut("/account/sign-out", o => o.RedirectUri = "/goodbye");
 ```
+
+- A `GET` signs the person out at once when the browser says that the request comes from the app itself, or from a typed address or a bookmark (`Sec-Fetch-Site: same-origin` or `none`). A link or an image on another site (or a browser that sends no `Sec-Fetch-Site`) gets a small page instead. It asks "Do you want to sign out?", and its button posts to the same route. Until then nothing changes.
+- A `POST` signs out when it carries ASP.NET Core's antiforgery token. The page above sends one, and so does a Razor form with the form tag helper. A `fetch` call from your own pages sends the token in the `RequestVerificationToken` header. Any other `POST` gets 403.
+- To let one of your other sites sign people out with a plain `POST`, add its origin: `o.AllowedOrigins.Add("https://portal.example.com")`. The list is empty by default.
+
+Without this route, a site that a signed-in person visits could sign them out of your app and of LumoAuth. That is a known first step of attacks that then sign the person in to the attacker's account. A route of your own, such as `app.MapPost("/logout", …)`, has this problem unless it checks the antiforgery token.
+
+The `/signout-oidc` path is the handler's front-channel logout endpoint, which LumoAuth calls when the person signs out somewhere else. The handler accepts it only for the session that LumoAuth names (`sid`).
 
 An app that only signs people in, and calls no API with its own credential, needs no API key. Set `CredentialOptional` to `true` (`LumoAuth:CredentialOptional` in configuration, or `AddLumoAuth(o => o.CredentialOptional = true)`). Without a credential and without that setting, `LumoAuthClient` cannot be created: the first request that needs it (the bearer scheme needs it for each bearer request) throws `LumoAuthConfigException`.
 
-The `Login` section accepts `ClientId`, `ClientSecret`, `Scopes` (default `openid`, `profile`, `email`), `CallbackPath` (default `/signin-lumoauth`), `SignedOutCallbackPath`, `SignedOutRedirectUri`, `GetClaimsFromUserInfoEndpoint`, `SaveTokens`, and for [PAR and FAPI 2](#sign-in-with-fapi-2) `UsePushedAuthorization`, `PrivateKey`, `KeyId`, `SigningAlgorithm`, `UseSignedRequestObject`, `ResponseMode`, `UseDpop` and `DpopPrivateKey`. Add `authz:read` to `Scopes` when the app lists the user's permissions or reads roles from `Agents.MeAsync`. Add `abac:read` when the app uses `[RequireAbac]`.
+The `Login` section accepts `ClientId`, `ClientSecret`, `Scopes` (default `openid`, `profile`, `email`), `CallbackPath` (default `/signin-lumoauth`), `SignedOutCallbackPath`, `SignedOutRedirectUri`, `GetClaimsFromUserInfoEndpoint`, `SaveTokens`, and for [PAR and FAPI 2](#sign-in-with-fapi-2) `UsePushedAuthorization`, `PrivateKey`, `KeyId`, `SigningAlgorithm`, `UseSignedRequestObject`, `ResponseMode`, `UseDpop` and `DpopPrivateKey`. In code, `AuthorizationDetails` names what every sign-in asks the person to approve ([`authorization_details`](#ask-the-user-to-approve-one-action-authorization_details)); for one sign-in, call `properties.SetAuthorizationDetails(details)` on the challenge's `AuthenticationProperties`. Add `authz:read` to `Scopes` when the app lists the user's permissions or reads roles from `Agents.MeAsync`. Add `abac:read` when the app uses `[RequireAbac]`.
 
 If your app already calls `AddAuthentication` and registers a cookie scheme, use `.AddLumoAuthOpenIdConnect()` on the `AuthenticationBuilder` instead.
 

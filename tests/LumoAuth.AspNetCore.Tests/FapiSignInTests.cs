@@ -135,7 +135,7 @@ public sealed class FapiSignInTests : IAsyncDisposable
 
     private string IdToken(string nonce) => _issuer.Sign(new
     {
-        iss = _issuer.Issuer, aud = ClientId, sub = "u1", nonce, iat = Jwt.Now(), exp = Jwt.Now() + 600,
+        iss = _issuer.Issuer, aud = ClientId, sub = "u1", nonce, iat = Jwt.Now(), exp = Jwt.Now() + 600, sid = "op-session-1",
     }, "JWT");
 
     private string Jarm(object claims) => _issuer.Sign(claims, "JWT");
@@ -278,6 +278,61 @@ public sealed class FapiSignInTests : IAsyncDisposable
         Assert.DoesNotContain("redirect_uri", html, StringComparison.Ordinal);
         Assert.DoesNotContain("name=\"state\"", html, StringComparison.Ordinal);
         Assert.Single(_server.Requests, r => r.Path == Api + "/oauth/par");
+    }
+
+    [Fact]
+    public async Task FrontChannelLogoutEndsOnlyTheSessionThatLumoAuthNames()
+    {
+        // /signout-oidc is the handler's front-channel logout endpoint, a GET that any site can link to. It must not
+        // sign the person out unless the request names their LumoAuth session (sid), which a stranger does not know.
+        App();
+        await SignInAsync();
+        async Task<bool> SignedIn()
+        {
+            using var response = await Send(HttpMethod.Get, "/session-token");
+            return response.StatusCode == HttpStatusCode.OK;
+        }
+        Assert.True(await SignedIn());
+        foreach (var forged in new[] { "/signout-oidc", "/signout-oidc?iss=" + Uri.EscapeDataString(_issuer.Issuer), "/signout-oidc?iss=" + Uri.EscapeDataString(_issuer.Issuer) + "&sid=another-session" })
+        {
+            using (await Send(HttpMethod.Get, forged))
+            {
+            }
+            Assert.True(await SignedIn(), forged);
+        }
+        using (await Send(HttpMethod.Get, "/signout-oidc?iss=" + Uri.EscapeDataString(_issuer.Issuer) + "&sid=op-session-1"))
+        {
+        }
+        Assert.False(await SignedIn());
+    }
+
+    [Fact]
+    public async Task AuthorizationDetailsGoIntoThePushedRequestObjectAsAnArray()
+    {
+        App(oidc: o =>
+        {
+            var next = o.Events.OnRedirectToIdentityProvider;
+            o.Events.OnRedirectToIdentityProvider = async context =>
+            {
+                // One sign-in asks for a payment approval; the default is in the login options below.
+                if (context.HttpContext.Request.Path == "/me")
+                {
+                    context.Properties.SetAuthorizationDetails(new object[] { new { type = "payment_initiation", actions = new[] { "initiate" } } });
+                }
+                await next(context);
+            };
+        });
+        _app!.App.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<LumoAuthLoginOptions>>().Value.AuthorizationDetails.Add(new { type = "account_access" });
+        JsonElement Pushed() => Jwt.Claims(_server.Requests.Last(r => r.Path == Api + "/oauth/par").Form()["request"]).GetProperty("authorization_details");
+        using (await Send(HttpMethod.Get, "/me"))
+        {
+        }
+        Assert.Equal(JsonValueKind.Array, Pushed().ValueKind);
+        Assert.Equal("payment_initiation", Pushed()[0].GetProperty("type").GetString());
+        using (await Send(HttpMethod.Get, "/principal"))
+        {
+        }
+        Assert.Equal("account_access", Pushed()[0].GetProperty("type").GetString());
     }
 
     [Fact]

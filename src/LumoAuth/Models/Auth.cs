@@ -46,6 +46,12 @@ public sealed record AuthorizationUrlRequest(string ClientId, string RedirectUri
     /// <summary>The RFC 8707 resource indicator of the API that the token is for.</summary>
     public string? Resource { get; init; }
 
+    /// <summary>
+    /// What the user is asked to approve (RFC 9396): objects with a <c>type</c>. Sent as JSON text in the URL, the pushed
+    /// request and the device request, and as a JSON array claim in a request object. See <see cref="Models.AuthorizationDetails"/>.
+    /// </summary>
+    public IReadOnlyList<object> AuthorizationDetails { get; init; } = Array.Empty<object>();
+
     /// <summary>Arbitrary extra query parameters.</summary>
     public IReadOnlyDictionary<string, string> Extra { get; init; } = new Dictionary<string, string>();
 }
@@ -69,6 +75,12 @@ public sealed record CodeExchangeRequest(string Code, string RedirectUri, string
     /// </summary>
     public ClientAuthentication? Client { get; init; }
 
+    /// <summary>
+    /// The part of the approved <c>authorization_details</c> (RFC 9396) that this token is for. Null (the default) asks for
+    /// all of it; an empty list for none. LumoAuth refuses entries that the person did not approve (<c>invalid_authorization_details</c>).
+    /// </summary>
+    public IReadOnlyList<object>? AuthorizationDetails { get; init; }
+
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("Code = ").Append(ModelHelpers.Presence(Code)).Append(", RedirectUri = ").Append(RedirectUri)
@@ -89,6 +101,12 @@ public sealed record RefreshTokenRequest(string RefreshToken, string ClientId, s
 
     /// <summary>How the application authenticates, instead of <see cref="ClientSecret"/> in the form. Its client ID must be <see cref="ClientId"/>.</summary>
     public ClientAuthentication? Client { get; init; }
+
+    /// <summary>
+    /// Optionally narrows the refreshed token to part of the approved <c>authorization_details</c> (RFC 9396). Null (the
+    /// default) keeps all of it; an empty list asks for none. Wider entries are refused (<c>invalid_authorization_details</c>).
+    /// </summary>
+    public IReadOnlyList<object>? AuthorizationDetails { get; init; }
 
     private bool PrintMembers(StringBuilder builder)
     {
@@ -114,13 +132,16 @@ public sealed record RevokeRequest(string Token)
 
     public string? ClientSecret { get; init; }
 
+    /// <summary>How the application authenticates, instead of <see cref="ClientId"/> and <see cref="ClientSecret"/> (for example <c>private_key_jwt</c>).</summary>
+    public ClientAuthentication? Client { get; init; }
+
     public static RevokeRequest ForRefreshToken(string token, string? clientId, string? clientSecret)
         => new(token) { TokenTypeHint = HintRefreshToken, ClientId = clientId, ClientSecret = clientSecret };
 
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Append("Token = ").Append(ModelHelpers.Presence(Token)).Append(", TokenTypeHint = ").Append(TokenTypeHint)
-            .Append(", ClientId = ").Append(ClientId).Append(", ClientSecret = ").Append(ModelHelpers.Presence(ClientSecret));
+            .Append(", ClientId = ").Append(ClientId).Append(", ClientSecret = ").Append(ModelHelpers.Presence(ClientSecret)).Append(", Client = ").Append(Client);
         return true;
     }
 }
@@ -209,6 +230,9 @@ public sealed record TokenResponse
     [JsonPropertyName("scope")] public string? Scope { get; init; }
     [JsonPropertyName("issued_token_type")] public string? IssuedTokenType { get; init; }
 
+    /// <summary>What the user approved (RFC 9396), when LumoAuth names it in the token answer; every member kept.</summary>
+    [JsonPropertyName("authorization_details"), JsonConverter(typeof(ObjectListConverter))] public IReadOnlyList<JsonElement> AuthorizationDetails { get; init; } = Array.Empty<JsonElement>();
+
     /// <summary>The granted scopes, split on whitespace.</summary>
     public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);
 
@@ -217,6 +241,10 @@ public sealed record TokenResponse
         builder.Append("AccessToken = ").Append(ModelHelpers.Presence(AccessToken)).Append(", RefreshToken = ").Append(ModelHelpers.Presence(RefreshToken))
             .Append(", IdToken = ").Append(ModelHelpers.Presence(IdToken)).Append(", TokenType = ").Append(TokenType)
             .Append(", ExpiresIn = ").Append(ExpiresIn).Append(", Scope = ").Append(Scope).Append(", IssuedTokenType = ").Append(IssuedTokenType);
+        if (AuthorizationDetails is { Count: > 0 })
+        {
+            builder.Append(", AuthorizationDetails = ").Append(AuthorizationDetails.Count);
+        }
         return true;
     }
 }

@@ -99,6 +99,19 @@ internal sealed class LumoAuthBackchannelHandler : DelegatingHandler
                     claims[name] = values.ToString();
                 }
             }
+            // Inside a request object, authorization_details is a JSON array, not its text (RFC 9396 §3).
+            if (claims.TryGetValue(Models.AuthorizationDetails.Parameter, out var details) && details is string text && text.Length > 0)
+            {
+                try
+                {
+                    using var parsed = JsonDocument.Parse(text);
+                    claims[Models.AuthorizationDetails.Parameter] = parsed.RootElement.Clone();
+                }
+                catch (JsonException)
+                {
+                    // Not JSON: LumoAuth answers invalid_authorization_details for it.
+                }
+            }
             claims["client_id"] = clientId;
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             claims["iss"] = clientId;

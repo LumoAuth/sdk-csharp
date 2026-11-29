@@ -93,6 +93,8 @@ public static class LumoAuthOpenIdConnectExtensions
         // After every Configure of the app, so that an event handler of the app is kept and runs after this one.
         builder.Services.PostConfigure<OpenIdConnectOptions>(scheme, EndTheAppSessionOnSignOut);
         builder.Services.AddHttpContextAccessor();
+        // The sign-out endpoint (MapLumoAuthSignOut) checks ASP.NET Core's antiforgery token.
+        builder.Services.AddAntiforgery();
         builder.Services.TryAddSingleton<LumoAuthSignIn>();
         builder.Services.Configure<LumoAuthSessionOptions>(o => o.OpenIdConnectScheme = scheme);
         builder.Services.TryAddScoped(sp => new LumoAuthSessionTokens(
@@ -107,6 +109,8 @@ public static class LumoAuthOpenIdConnectExtensions
                 // private_key_jwt, the signed request object and DPoP on the PAR, token and UserInfo requests.
                 options.BackchannelHttpHandler = new LumoAuthBackchannelHandler(signIn, options.BackchannelHttpHandler ?? new HttpClientHandler());
             }
+            // Before the push: the parameter must be in the message when it is pushed.
+            AuthorizationDetailsParameter.Apply(options, signIn);
             if (signIn.Login.UsePushedAuthorization)
             {
                 PushedAuthorization.Apply(options, signIn);

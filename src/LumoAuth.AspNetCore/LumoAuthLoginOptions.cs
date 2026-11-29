@@ -87,4 +87,10 @@ public sealed class LumoAuthLoginOptions
 
     /// <summary>The DPoP signer, instead of <see cref="DpopPrivateKey"/>. Not bound from configuration.</summary>
     public Jose.IDpopProofProvider? Dpop { get; set; }
+
+    /// <summary>
+    /// What every sign-in asks the user to approve (RFC 9396): objects with a <c>type</c>. Set it in code; for one
+    /// sign-in, call <c>properties.SetAuthorizationDetails(...)</c> on the challenge's <c>AuthenticationProperties</c>.
+    /// </summary>
+    public List<object> AuthorizationDetails { get; set; } = new();
 }

@@ -109,7 +109,7 @@ internal static class PushedAuthorization
             }
             if (string.IsNullOrEmpty(requestUri))
             {
-                logger?.LogError("LumoAuth refused the pushed authorization request ({Status}); the sign-in was not started", (int)answer.StatusCode);
+                logger?.LogError("LumoAuth refused the pushed authorization request ({Status} {Error}); the sign-in was not started", (int)answer.StatusCode, OAuthError(body));
                 Fail(context);
                 return;
             }
@@ -147,5 +147,22 @@ internal static class PushedAuthorization
             }
         }
         return signIn.ParEndpoint;
+    }
+
+    /// <summary>The OAuth <c>error</c> code of a refusal (not its description, which may echo request values), for the log.</summary>
+    private static string OAuthError(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
+                && error.GetString() is { Length: > 0 and <= 64 } code && code.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')
+                ? code
+                : "no error code";
+        }
+        catch (JsonException)
+        {
+            return "no error code";
+        }
     }
 }

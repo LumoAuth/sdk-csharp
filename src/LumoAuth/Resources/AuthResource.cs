@@ -145,6 +145,11 @@ public sealed class AuthResource
         {
             claims[name] = value;
         }
+        // Inside a request object, authorization_details is a JSON array, not its text (RFC 9396 §3).
+        if (claims.TryGetValue(AuthorizationDetails.Parameter, out var detailsText) && detailsText is string text)
+        {
+            claims[AuthorizationDetails.Parameter] = Json.Parse(System.Text.Encoding.UTF8.GetBytes(text), AuthorizationDetails.Parameter);
+        }
         var now = (options.TimeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
         claims["iss"] = request.ClientId;
         claims["aud"] = string.IsNullOrWhiteSpace(options.Audience) ? _http.Issuer : options.Audience;
@@ -253,7 +258,20 @@ public sealed class AuthResource
             PutIfPresent(form, "client_secret", request.ClientSecret);
         }
         PutIfPresent(form, "code_verifier", request.CodeVerifier);
+        PutTokenRequestDetails(form, request.AuthorizationDetails);
         return TokenRequestAsync(form, cancellationToken, apiRequest);
+    }
+
+    /// <summary>
+    /// <c>authorization_details</c> of a token request (RFC 9396 §6): null asks for the whole grant (nothing is sent),
+    /// an empty list for none (<c>[]</c>), a list for that part of the grant.
+    /// </summary>
+    private static void PutTokenRequestDetails(Dictionary<string, string?> form, IReadOnlyList<object>? details)
+    {
+        if (details is not null)
+        {
+            form[Models.AuthorizationDetails.Parameter] = Models.AuthorizationDetails.ToParameter(details) ?? "[]";
+        }
     }
 
     /// <summary>Exchanges a refresh token for a new access token.</summary>
@@ -283,6 +301,7 @@ public sealed class AuthResource
         {
             form["scope"] = ModelHelpers.JoinScopes(request.Scopes);
         }
+        PutTokenRequestDetails(form, request.AuthorizationDetails);
         return TokenRequestAsync(form, cancellationToken, apiRequest);
     }
 
@@ -376,6 +395,7 @@ public sealed class AuthResource
             form["scope"] = ModelHelpers.JoinScopes(request.Scopes);
         }
         PutIfPresent(form, "resource", request.Resource);
+        PutIfPresent(form, AuthorizationDetails.Parameter, AuthorizationDetails.ToParameter(request.AuthorizationDetails));
         var apiRequest = ApiRequest.Empty();
         ApplyClient(form, apiRequest, request.Client, request.ClientId);
         var device = await _http.CallAsync<DeviceAuthorization>(Routes.OAuthDeviceAuthorization, null, apiRequest.WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
@@ -443,6 +463,13 @@ public sealed class AuthResource
         }
         foreach (var (name, value) in request.Extra)
         {
+            // LumoAuth's application CIBA does not read authorization_details (it belongs to an agent's approval request):
+            // refuse it rather than send something that the person would never be asked to approve.
+            if (string.Equals(name, AuthorizationDetails.Parameter, StringComparison.Ordinal))
+            {
+                throw new LumoAuthValidationException("an application's CIBA request does not take authorization_details: LumoAuth would ignore it. "
+                    + "To ask a person to approve an agent's action, use LumoAgent.Approvals.RequireAsync");
+            }
             form[name] = value;
         }
         var apiRequest = ApiRequest.Empty();
@@ -554,10 +581,18 @@ public sealed class AuthResource
         }
         var form = new Dictionary<string, string?>(StringComparer.Ordinal) { ["token"] = request.Token };
         PutIfPresent(form, "token_type_hint", request.TokenTypeHint);
-        PutIfPresent(form, "client_id", request.ClientId);
-        PutIfPresent(form, "client_secret", request.ClientSecret);
-        // The revocation endpoint authenticates through the form body.
-        await _http.CallElementAsync(Routes.OAuthRevoke, null, ApiRequest.Empty().WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
+        var apiRequest = ApiRequest.Empty();
+        if (request.Client is { } client)
+        {
+            ApplyClient(form, apiRequest, client, null);
+        }
+        else
+        {
+            PutIfPresent(form, "client_id", request.ClientId);
+            PutIfPresent(form, "client_secret", request.ClientSecret);
+        }
+        // The revocation endpoint authenticates through the form body (or HTTP Basic, or a client assertion).
+        await _http.CallElementAsync(Routes.OAuthRevoke, null, apiRequest.WithForm(form).NoAuth(), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -662,6 +697,7 @@ public sealed class AuthResource
         Add("response_mode", request.ResponseMode);
         Add("nonce", request.Nonce);
         Add("resource", request.Resource);
+        Add(AuthorizationDetails.Parameter, AuthorizationDetails.ToParameter(request.AuthorizationDetails));
         foreach (var (name, value) in request.Extra)
         {
             query.RemoveAll(pair => pair.Key == name);

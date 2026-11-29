@@ -4,6 +4,7 @@ using LumoAuth.Tests.Support;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Xunit;
 using static LumoAuth.Tests.Support.FakeServer;
@@ -14,18 +15,36 @@ public class PushedAuthorizationTests
 {
     private const string Par = "/orgs/acme/api/v1/oauth/par";
 
-    private static TestApp App(FakeServer server, bool push, string? secret = "web-secret")
+    private static TestApp App(FakeServer server, bool push, string? secret = "web-secret", Microsoft.Extensions.Logging.ILoggerProvider? logs = null)
     {
         var config = new Dictionary<string, string?> { ["LumoAuth:Login:ClientId"] = "web-client", ["LumoAuth:Login:UsePushedAuthorization"] = push ? "true" : "false" };
         if (secret is not null)
         {
             config["LumoAuth:Login:ClientSecret"] = secret;
         }
-        return new TestApp(config, builder => builder.Services.AddLumoAuthWebAppAuthentication(builder.Configuration, oidc =>
+        return new TestApp(config, builder =>
         {
-            oidc.RequireHttpsMetadata = false;
-            oidc.BackchannelHttpHandler = server;
-        }), bearer: false, server: server);
+            if (logs is not null)
+            {
+                builder.Logging.AddProvider(logs);
+            }
+            builder.Services.AddLumoAuthWebAppAuthentication(builder.Configuration, oidc =>
+            {
+                oidc.RequireHttpsMetadata = false;
+                oidc.BackchannelHttpHandler = server;
+            });
+        }, bearer: false, server: server);
+    }
+
+    private sealed class Logs : Microsoft.Extensions.Logging.ILoggerProvider, Microsoft.Extensions.Logging.ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Messages { get; } = new();
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => this;
+        public void Dispose() { }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Messages.Enqueue(formatter(state, exception));
     }
 
     [Fact]
@@ -87,6 +106,20 @@ public class PushedAuthorizationTests
         using var response = await app.GetAsync("/me");
         Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
         Assert.Null(response.Headers.Location);
+    }
+
+    [Fact]
+    public async Task TheLogNamesTheErrorCodeOfARefusedPush()
+    {
+        var server = new FakeServer();
+        server.On(Par, Reply.Json(400, new { error = "invalid_authorization_details", error_description = "type wire_transfer for INV-42" }));
+        var logs = new Logs();
+        await using var app = App(server, push: true, logs: logs);
+        using var response = await app.GetAsync("/me");
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        var line = Assert.Single(logs.Messages, m => m.Contains("refused the pushed authorization request", StringComparison.Ordinal));
+        Assert.Contains("400 invalid_authorization_details", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("INV-42", line, StringComparison.Ordinal);
     }
 
     [Fact]

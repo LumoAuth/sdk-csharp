@@ -28,6 +28,44 @@
   with `AuthenticationMethod = FormPost` too, and the redirect carries only `client_id` and
   `request_uri`; with pushed requests the handler's telemetry parameters are off. New
   `ServerSideStateDataFormat.ReserveForPushedRequest` and `LumoAuthClient.WithAccessToken(token, dpop)`.
+- **New:** FAPI 2 sign-in with the framework-neutral `AuthorizationCodeFlow`. New `Client` (for example
+  `private_key_jwt`, with a new assertion for each request), `UsePushedAuthorization`, `RequestObjectKey`
+  (a signed request object), `ResponseMode` (`jwt`, `query.jwt` or `form_post.jwt`: `CompleteAsync`
+  verifies the signed answer before it uses the code and the state, and refuses an unsigned one), `Dpop`
+  (proofs on the pushed request, the code exchange, the refresh and UserInfo; a `use_dpop_nonce` answer
+  is retried once with a new assertion) and `StartAsync`. `ClientFor` sends a DPoP-bound token with the
+  DPoP scheme and a proof; `RevokeAsync` authenticates with `Client`. `Start` throws
+  `LumoAuthConfigException` for a flow that pushes its requests. New `RevokeRequest.Client`.
+- **Changed:** `AuthorizationCodeFlow.CompleteAsync` refuses an `iss` answer parameter that names another
+  issuer (RFC 9207), and `RefreshAsync` keeps the ID token when the refresh answer has none, so a later
+  sign-out still sends `id_token_hint`.
+- **New:** `authorization_details` (RFC 9396) in every call that starts a user authorization:
+  `AuthorizationUrlRequest` and `DeviceAuthorizationRequest` take `AuthorizationDetails` (a list of objects
+  with a `type`); the SDK sends it as JSON text in query and form
+  parameters and as a JSON array claim in a signed request object. `AuthorizationCodeFlow.AuthorizationDetails`
+  and `StartAsync(returnTo, authorizationDetails)` set it for the sign-in. The SDK checks only that each entry
+  is an object with a non-empty string `type` (`LumoAuthValidationException`). `TokenResponse` and
+  `TokenIntrospection` expose `AuthorizationDetails` (every field kept), like the access-token verifier's
+  claims. `RefreshTokenRequest.AuthorizationDetails`, `CodeExchangeRequest.AuthorizationDetails` and
+  `AuthorizationCodeFlow.RefreshAsync(session, authorizationDetails)` ask for part of the approval (null: all
+  of it; an empty list: none). New `AuthorizationDetails.ToJson` and `ToParameter`.
+- **New (`LumoAuth.AspNetCore`):** `LumoAuth:Login` `AuthorizationDetails` (set in code) for every sign-in,
+  and `AuthenticationProperties.SetAuthorizationDetails(...)` for one challenge; a pushed request object
+  carries them as a JSON array claim. The log line of a refused pushed request now names the OAuth error
+  code (for example `invalid_authorization_details`).
+- **New (`LumoAuth.AspNetCore`):** `MapLumoAuthSignOut()`, a sign-out route (GET and POST, `/logout` by
+  default) that another site cannot trigger. A GET signs out at once only when `Sec-Fetch-Site` is
+  `same-origin` or `none`; otherwise it answers a confirmation page whose button posts to the same route. A
+  POST needs ASP.NET Core's antiforgery token, or an `Origin` in `LumoAuthSignOutOptions.AllowedOrigins`
+  (empty by default); anything else gets 403. The sign-out ends LumoAuth's session too, with
+  `id_token_hint`. `AddLumoAuthOpenIdConnect` registers the antiforgery services.
+- **Docs:** the README's ASP.NET Core sign-out example used `app.MapPost("/logout", …)` without an
+  antiforgery check, so another site could sign the person out with a form. It now uses
+  `MapLumoAuthSignOut()`.
+- **Changed:** an application's CIBA request (`BackchannelAuthorizeAsync`) refuses `authorization_details` in
+  `BackchannelAuthenticationRequest.Extra` with `LumoAuthValidationException`. LumoAuth reads it only on an
+  agent's approval request, so on an application's request it was ignored without an error; use
+  `LumoAgent.Approvals.RequireAsync` to ask a person to approve an agent's action.
 - **New:** OpenID CIBA for an application (poll mode): `BackchannelAuthorizeAsync` and
   `PollBackchannelTokenAsync` (grant `urn:openid:params:grant-type:ciba`, the polling rules of the
   device grant).
