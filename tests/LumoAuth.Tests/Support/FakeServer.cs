@@ -37,6 +37,9 @@ public sealed class FakeServer : HttpMessageHandler
         /// <summary>The address that the request went to, without the query: scheme, host, port and path.</summary>
         public string Url { get; init; } = "";
 
+        /// <summary>The address as the SDK gave it to the <see cref="HttpClient"/>, before <see cref="Uri"/> normalized it.</summary>
+        public string OriginalUrl { get; init; } = "";
+
         public JsonElement Json() => global::LumoAuth.Internal.Json.Parse(Encoding.UTF8.GetBytes(Body), "request body");
 
         public string? Header(string name) => Headers.TryGetValue(name, out var value) ? value : null;
@@ -173,7 +176,7 @@ public sealed class FakeServer : HttpMessageHandler
         }
         var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
         var uri = request.RequestUri!;
-        var recorded = new Recorded(request.Method.Method, uri.AbsolutePath, uri.Query.TrimStart('?'), headers, body) { Url = uri.GetLeftPart(UriPartial.Path) };
+        var recorded = new Recorded(request.Method.Method, uri.AbsolutePath, uri.Query.TrimStart('?'), headers, body) { Url = uri.GetLeftPart(UriPartial.Path), OriginalUrl = uri.OriginalString };
         Reply reply;
         lock (_lock)
         {

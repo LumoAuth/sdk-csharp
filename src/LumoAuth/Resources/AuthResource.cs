@@ -35,6 +35,25 @@ public sealed class AuthResource
     /// </summary>
     public const string TokenTypeRefreshToken = "urn:ietf:params:oauth:token-type:refresh_token";
 
+    /// <summary>
+    /// RFC 7523 JWT bearer grant: the <c>grant_type</c> that presents a Workload Authorization Grant at a token endpoint
+    /// (<see cref="RedeemWorkloadGrantAsync(string, string, IEnumerable{string}?, string?, CancellationToken)"/>).
+    /// </summary>
+    public const string JwtBearerGrant = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+    /// <summary>
+    /// RFC 8693 token type of a Workload Authorization Grant (draft-carleton-workload-authz-grant-02): the
+    /// <c>requested_token_type</c> that asks LumoAuth for a grant, and the <c>issued_token_type</c> of the answer. It is
+    /// never a subject or actor token type.
+    /// </summary>
+    public const string WorkloadGrantTokenType = "urn:ietf:params:oauth:token-type:wag";
+    /// <summary>The <c>typ</c> header of a Workload Authorization Grant.</summary>
+    public const string WorkloadGrantAssertionType = "oauth-wag+jwt";
+    /// <summary>
+    /// The value that an authorization server lists in its metadata member <c>authorization_grant_profiles_supported</c>
+    /// when it accepts Workload Authorization Grants.
+    /// </summary>
+    public const string WorkloadGrantProfile = "urn:ietf:params:oauth:grant-profile:wag";
+
     /// <summary>The <c>typ</c> of a signed request object (RFC 9101).</summary>
     public const string RequestObjectTyp = "oauth-authz-req+jwt";
 
@@ -371,6 +390,216 @@ public sealed class AuthResource
             apiRequest.WithClientAuthentication(client, () => _http.Issuer);
         }
         return TokenRequestAsync(form, cancellationToken, apiRequest);
+    }
+
+    // ── Workload Authorization Grant ───────────────────────────────────
+
+    /// <summary>
+    /// Asks LumoAuth for a Workload Authorization Grant for an agent (draft-carleton-workload-authz-grant-02). The
+    /// organization is the agent's platform and LumoAuth its Workload Identity Provider: the answer is a short-lived
+    /// signed statement that names the agent at one other authorization server. The agent presents it there with
+    /// <see cref="RedeemWorkloadGrantAsync(WorkloadGrant, string, IEnumerable{string}?, string?, CancellationToken)"/>
+    /// and gets an access token from that server.
+    /// <code>
+    /// WorkloadGrant grant = await lumo.Auth.RequestWorkloadGrantAsync(agentToken, "https://auth.tickets.example");
+    /// </code>
+    /// <para>The subject token is the credential of this call: the SDK sends no client authentication, no API key and
+    /// no bearer token with it. With a DPoP signer in the client's options the request carries a proof, as a
+    /// DPoP-bound agent token needs. <see cref="LumoAgent.RequestWorkloadGrantAsync"/> does all of this with the
+    /// agent's own token.</para>
+    /// <para>The SDK never keeps a grant: each call asks LumoAuth for a new one.</para>
+    /// </summary>
+    /// <param name="subjectToken">The agent's own access token.</param>
+    /// <param name="audience">
+    /// The issuer identifier of the other authorization server, exactly as it is listed in the portal under
+    /// Agents › Agent platforms. The SDK sends it as given, and a trailing slash counts.
+    /// </param>
+    /// <param name="scopes">Some of the scopes that are listed for that server, in your order. Without them the grant carries all of them.</param>
+    /// <param name="subjectTokenType">What <paramref name="subjectToken"/> is: <see cref="TokenTypeAccessToken"/> (the default) or <see cref="TokenTypeJwt"/>.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">an empty token or audience (no request is sent), or an answer that is not a grant</exception>
+    /// <exception cref="LumoAuthApiException">
+    /// LumoAuth refused: <c>invalid_target</c> (the server is not listed, or the agent is not named for it),
+    /// <c>invalid_scope</c>, <c>invalid_grant</c> or <c>budget_exceeded</c>
+    /// </exception>
+    public Task<WorkloadGrant> RequestWorkloadGrantAsync(string subjectToken, string audience, IEnumerable<string>? scopes = null, string? subjectTokenType = null, CancellationToken cancellationToken = default)
+        => RequestWorkloadGrantCoreAsync(subjectToken, audience, scopes, subjectTokenType, withDpopProof: true, cancellationToken);
+
+    /// <summary>
+    /// <see cref="RequestWorkloadGrantAsync"/> with a choice about the DPoP proof: <see cref="LumoAgent"/> sends one
+    /// only when its own token is DPoP-bound.
+    /// </summary>
+    internal async Task<WorkloadGrant> RequestWorkloadGrantCoreAsync(string subjectToken, string audience, IEnumerable<string>? scopes, string? subjectTokenType, bool withDpopProof, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(subjectToken))
+        {
+            throw new LumoAuthValidationException("subjectToken is required: the agent's own access token");
+        }
+        if (string.IsNullOrWhiteSpace(audience))
+        {
+            throw new LumoAuthValidationException("audience is required: the issuer identifier of the authorization server");
+        }
+        // The audience goes out as the caller wrote it: LumoAuth compares it as an exact string with the listed one.
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["grant_type"] = GrantTypeTokenExchange,
+            ["requested_token_type"] = WorkloadGrantTokenType,
+            ["audience"] = audience,
+            ["subject_token"] = subjectToken,
+            ["subject_token_type"] = string.IsNullOrWhiteSpace(subjectTokenType) ? TokenTypeAccessToken : subjectTokenType,
+        };
+        PutIfPresent(form, "scope", GrantScope(scopes));
+        // The subject token is the only credential: no client authentication, and no credential of the client.
+        var apiRequest = ApiRequest.Empty().WithForm(form).NoAuth().WithoutDefaultHeaders();
+        if (withDpopProof)
+        {
+            apiRequest.WithDpopProof();
+        }
+        var answer = await _http.CallElementAsync(Routes.OAuthToken, null, apiRequest, cancellationToken).ConfigureAwait(false);
+        // Only a non-empty access_token of the grant type is a grant; any other 2xx answer is refused.
+        var grant = Json.GetString(answer, "access_token");
+        if (grant is null || Json.GetString(answer, "issued_token_type") != WorkloadGrantTokenType)
+        {
+            throw new LumoAuthValidationException("unexpected answer to a Workload Authorization Grant request: no grant of type " + WorkloadGrantTokenType);
+        }
+        return new WorkloadGrant(grant, WholeSeconds(Json.GetProperty(answer, "expires_in")), Json.GetString(answer, "scope"), audience);
+    }
+
+    /// <summary>A JSON number as whole seconds; null for anything else.</summary>
+    private static int? WholeSeconds(JsonElement? value)
+    {
+        if (value is not { ValueKind: JsonValueKind.Number } number)
+        {
+            return null;
+        }
+        if (number.TryGetInt32(out var whole))
+        {
+            return whole;
+        }
+        return number.TryGetDouble(out var real) && real is >= int.MinValue and <= int.MaxValue ? (int)real : null;
+    }
+
+    /// <summary>
+    /// Presents a Workload Authorization Grant at a token endpoint and gets an access token for one resource
+    /// (draft-carleton-workload-authz-grant-02, the RFC 7523 JWT bearer grant).
+    /// <code>
+    /// TokenResponse token = await lumo.Auth.RedeemWorkloadGrantAsync(
+    ///     grant, "https://tickets.example/mcp", tokenEndpoint: "https://auth.tickets.example/oauth/token");
+    /// </code>
+    /// <para>Without <paramref name="tokenEndpoint"/> the grant goes to the token endpoint of the organization that
+    /// this client is configured for: use that when the organization registered the agent's platform. With it, the
+    /// grant goes to that URL and nowhere else: the token endpoint of the authorization server that the grant was
+    /// requested for.</para>
+    /// <para>The grant is the only credential of this call. The SDK sends no client ID, no client secret, no client
+    /// assertion, no API key and no bearer token with it, also when the client is configured with them. The client's
+    /// <see cref="LumoAuthOptions.DefaultHeaders"/> named <c>Authorization</c> and <c>X-API-Key</c> are left out, and a
+    /// token endpoint that you name gets none of the default headers. With a DPoP signer in the client's options the
+    /// request carries a proof for the token endpoint it goes to, so the access token is bound to the key
+    /// (<see cref="TokenResponse.TokenType"/> is then <c>DPoP</c>).</para>
+    /// <para>A grant works once, and the answer never holds a refresh token: when the access token expires, request a
+    /// new grant and redeem it. The SDK sends the request once more only after a <c>use_dpop_nonce</c> answer.</para>
+    /// <para>Redirects: the SDK does not follow a redirect of this call. The <see cref="HttpClient"/> that the SDK
+    /// creates follows none, so a redirect answer is a <see cref="LumoAuthApiException"/> with the 3xx status. An
+    /// <see cref="HttpClient"/> that you supply in <see cref="LumoAuthOptions.HttpClient"/> decides for itself: give
+    /// it a handler with <c>AllowAutoRedirect = false</c>, so that a grant is never sent on to another address.</para>
+    /// </summary>
+    /// <param name="assertion">The grant: <see cref="WorkloadGrant.Grant"/> of <see cref="RequestWorkloadGrantAsync"/>, or a grant that the agent's platform signed.</param>
+    /// <param name="resource">The one API or MCP server that the token is for (RFC 8707).</param>
+    /// <param name="scopes">Narrows what the authorization server would give, in your order.</param>
+    /// <param name="tokenEndpoint">
+    /// The token endpoint of another authorization server: an absolute URL that starts with <c>https://</c> in lower
+    /// case (<c>http://</c> only for <c>localhost</c>, <c>127.0.0.1</c> and <c>[::1]</c>), without a fragment, without
+    /// user information (<c>user:password@</c>) and without white space. The SDK posts to the URL as given: it does
+    /// not trim or rewrite it.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">an empty grant or resource, or a token endpoint that is not an acceptable URL; no request is sent</exception>
+    /// <exception cref="LumoAuthApiException">the authorization server refused the grant</exception>
+    public async Task<TokenResponse> RedeemWorkloadGrantAsync(string assertion, string resource, IEnumerable<string>? scopes = null, string? tokenEndpoint = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(assertion))
+        {
+            throw new LumoAuthValidationException("assertion is required: the Workload Authorization Grant");
+        }
+        if (string.IsNullOrWhiteSpace(resource))
+        {
+            throw new LumoAuthValidationException("resource is required: the one API or MCP server the token is for");
+        }
+        var url = tokenEndpoint is null ? null : ExternalTokenEndpoint(tokenEndpoint);
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["grant_type"] = JwtBearerGrant,
+            ["assertion"] = assertion,
+            ["resource"] = resource,
+        };
+        PutIfPresent(form, "scope", GrantScope(scopes));
+        // The grant is the only credential. Another authorization server gets none of the client's default headers.
+        var apiRequest = ApiRequest.Empty().WithForm(form).NoAuth().WithDpopProof().WithoutDefaultHeaders(all: url is not null);
+        var token = url is null
+            ? await _http.CallAsync<TokenResponse>(Routes.OAuthToken, null, apiRequest, cancellationToken).ConfigureAwait(false)
+            // Another authorization server: this URL and no other. A redirect answer is an error, not a second request with the grant.
+            : await _http.SendAsync<TokenResponse>("POST", url, apiRequest, cancellationToken).ConfigureAwait(false);
+        if (token is null || string.IsNullOrWhiteSpace(token.AccessToken))
+        {
+            throw new LumoAuthValidationException("the token endpoint returned no access_token");
+        }
+        return token;
+    }
+
+    /// <summary>
+    /// <see cref="RedeemWorkloadGrantAsync(string, string, IEnumerable{string}?, string?, CancellationToken)"/> with the
+    /// <see cref="WorkloadGrant"/> that <see cref="RequestWorkloadGrantAsync"/> returned.
+    /// </summary>
+    public Task<TokenResponse> RedeemWorkloadGrantAsync(WorkloadGrant grant, string resource, IEnumerable<string>? scopes = null, string? tokenEndpoint = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        return RedeemWorkloadGrantAsync(grant.Grant, resource, scopes, tokenEndpoint, cancellationToken);
+    }
+
+    /// <summary>The scopes of a grant call as one value, in the caller's order; null for none.</summary>
+    private static string? GrantScope(IEnumerable<string>? scopes)
+        => scopes is null ? null : string.Join(' ', scopes.Where(scope => !string.IsNullOrEmpty(scope)));
+
+    /// <summary>
+    /// Checks a token endpoint that the caller names for a grant. A grant is a credential, so it goes only to an
+    /// absolute <c>https</c> URL (<c>http</c> for <c>localhost</c>, <c>127.0.0.1</c> and <c>[::1]</c>) without a
+    /// fragment, without user information and without white space or control characters, with the scheme written in
+    /// lower case. Returns the URL as given.
+    /// </summary>
+    internal static string ExternalTokenEndpoint(string url)
+    {
+        // The raw string first: Uri trims white space by itself, and the SDK sends the string as it is.
+        if (string.IsNullOrEmpty(url)
+            || url.Any(c => c <= ' ' || c == '\u007f' || char.IsWhiteSpace(c) || char.IsControl(c))
+            || url.Contains('#')
+            // The scheme in lower case, as written: the SDK refuses another spelling and never rewrites the URL.
+            || !(url.StartsWith("https://", StringComparison.Ordinal) || url.StartsWith("http://", StringComparison.Ordinal))
+            || !Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            || string.IsNullOrEmpty(uri.Host)
+            || uri.UserInfo.Length > 0
+            || Authority(url).Contains('@')
+            || (uri.Scheme == Uri.UriSchemeHttp && uri.Host.ToLowerInvariant() is not ("localhost" or "127.0.0.1" or "[::1]")))
+        {
+            // The message does not quote the value: a URL with user information would put a password in a log.
+            throw new LumoAuthValidationException(
+                "tokenEndpoint must be an absolute https:// URL (the scheme in lower case) without a fragment and without "
+                + "user information (http:// only for localhost, 127.0.0.1 and [::1])");
+        }
+        return url;
+    }
+
+    /// <summary>The part of a URL between <c>://</c> and the path or the query, as written.</summary>
+    private static string Authority(string url)
+    {
+        var start = url.IndexOf("://", StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return "";
+        }
+        var rest = url[(start + 3)..];
+        var end = rest.IndexOfAny(new[] { '/', '?', '#', '\\' });
+        return end < 0 ? rest : rest[..end];
     }
 
     // ── Device authorization (RFC 8628) ────────────────────────────────

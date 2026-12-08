@@ -316,7 +316,14 @@ public sealed class HttpTransport
         {
             // Each attempt applies the client authentication again: a retry carries a new assertion or attestation proof.
             var (form, requestHeaders) = req.ForAttempt();
-            var merged = new Dictionary<string, string>(_headers, StringComparer.OrdinalIgnoreCase);
+            var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in _headers)
+            {
+                if (req.SendsDefaultHeader(name))
+                {
+                    merged[name] = value;
+                }
+            }
             foreach (var (name, value) in requestHeaders)
             {
                 merged[name] = value;

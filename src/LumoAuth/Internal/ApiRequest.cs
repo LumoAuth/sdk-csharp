@@ -119,6 +119,29 @@ public sealed class ApiRequest
         return this;
     }
 
+    /// <summary>
+    /// Leaves out the client's default headers that carry a credential (<c>Authorization</c> and <c>X-API-Key</c>),
+    /// and with <paramref name="all"/> every default header: for a request whose body holds its only credential, and
+    /// for one that goes to another server than LumoAuth. The headers of the request itself are sent.
+    /// </summary>
+    public ApiRequest WithoutDefaultHeaders(bool all = false)
+    {
+        OmitsDefaultCredentialHeaders = true;
+        OmitsDefaultHeaders = all;
+        return this;
+    }
+
+    /// <summary>Whether a default header of the client goes with this request.</summary>
+    internal bool SendsDefaultHeader(string name)
+    {
+        if (OmitsDefaultHeaders)
+        {
+            return false;
+        }
+        return !OmitsDefaultCredentialHeaders
+               || !(name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) || name.Equals("X-API-Key", StringComparison.OrdinalIgnoreCase));
+    }
+
     internal object? JsonBody { get; private set; }
     internal bool HasJsonBody { get; private set; }
     internal byte[]? RawBody { get; private set; }
@@ -127,6 +150,8 @@ public sealed class ApiRequest
     internal IReadOnlyDictionary<string, string> HeaderValues => _headers;
     internal bool IsNoAuth { get; private set; }
     internal bool WantsDpopProof { get; private set; }
+    internal bool OmitsDefaultCredentialHeaders { get; private set; }
+    internal bool OmitsDefaultHeaders { get; private set; }
     internal Models.ClientAuthentication? ClientAuth { get; private set; }
     internal Func<string>? ClientAuthIssuer { get; private set; }
     internal TimeSpan? TimeoutOverride { get; private set; }

@@ -250,6 +250,30 @@ public sealed record TokenResponse
 }
 
 /// <summary>
+/// The answer of <c>lumo.Auth.RequestWorkloadGrantAsync</c>: a Workload Authorization Grant
+/// (draft-carleton-workload-authz-grant-02). <see cref="Grant"/> is a signed statement (a JWT with <c>typ</c>
+/// <c>oauth-wag+jwt</c>) that names the agent at one authorization server. It is not an access token: present it at
+/// that server's token endpoint with <c>lumo.Auth.RedeemWorkloadGrantAsync</c>. It is valid for a few minutes and
+/// works once, so do not keep it. <c>ToString()</c> shows whether the grant is present, never its value.
+/// </summary>
+/// <param name="Grant">The grant. A credential: never log it.</param>
+/// <param name="ExpiresIn">The lifetime of the grant in seconds, or null when LumoAuth did not state it.</param>
+/// <param name="Scope">The scopes that LumoAuth asserted in the grant, separated by spaces, when the organization lists scopes for that server; otherwise null.</param>
+/// <param name="Audience">The authorization server that the grant was requested for, exactly as the caller named it.</param>
+public sealed record WorkloadGrant(string Grant, int? ExpiresIn = null, string? Scope = null, string Audience = "")
+{
+    /// <summary>The scopes of <see cref="Scope"/>, split on whitespace.</summary>
+    public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Grant = ").Append(ModelHelpers.Presence(Grant)).Append(", ExpiresIn = ").Append(ExpiresIn)
+            .Append(", Scope = ").Append(Scope).Append(", Audience = ").Append(Audience);
+        return true;
+    }
+}
+
+/// <summary>
 /// An OIDC UserInfo response. Agent principals additionally carry <see cref="Capabilities"/> and
 /// <see cref="BudgetPolicy"/>; every other claim is in <see cref="Raw"/>.
 /// </summary>

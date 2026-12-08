@@ -50,6 +50,7 @@ Every call is `async` and accepts a `CancellationToken`. Requests and responses 
   - [Get tokens for MCP servers](#get-tokens-for-mcp-servers)
   - [Call MCP servers with the official MCP SDK](#call-mcp-servers-with-the-official-mcp-sdk)
   - [Authorize MCP tool calls](#authorize-mcp-tool-calls)
+  - [Get tokens from another authorization server (Workload Authorization Grant)](#get-tokens-from-another-authorization-server-workload-authorization-grant)
   - [Verify requests from personal agents](#verify-requests-from-personal-agents)
   - [Give an agent a signing key (AAuth)](#give-an-agent-a-signing-key-aauth)
   - [Verify access tokens on your API](#verify-access-tokens-on-your-api)
@@ -1232,6 +1233,46 @@ On both calls, a deny comes back as a result with `Allowed` set to false. It doe
 
 The SDK checks the arguments before it sends a request. The subject type must be `user` or `agent`. The server ID and the tool must not be empty, and must not contain `/`, `:`, `#` or `*`. A tool name has at most 80 characters. A bad argument throws `LumoAuthValidationException`.
 
+### Get tokens from another authorization server (Workload Authorization Grant)
+
+An agent often needs a token from an authorization server that is not its own, for example the one in front of a partner's MCP server. With a [Workload Authorization Grant](https://docs.lumoauth.dev/agents/workload-authorization-grant) the agent needs no client registration and no secret there. LumoAuth signs a short statement that names the agent, the grant. The other authorization server trusts your organization and gives the agent an access token for the grant.
+
+The agent makes two calls:
+
+```csharp
+using var agent = LumoAgent.FromEnvironment();
+
+// 1. Ask LumoAuth for a grant for that authorization server
+WorkloadGrant grant = await agent.RequestWorkloadGrantAsync("https://auth.tickets.example");
+
+// 2. Present the grant there and get an access token for one resource
+TokenResponse token = await agent.RedeemWorkloadGrantAsync(
+    grant,
+    "https://tickets.example/mcp",
+    tokenEndpoint: "https://auth.tickets.example/oauth/token");
+string accessToken = token.AccessToken;
+```
+
+Before the first call works, an administrator does two things in the portal under **AI Agents → Agents → Agent platforms**: lists the authorization server with the agents that get a grant for it, and switches **Issue grants for your own agents** on.
+
+The first argument of `RequestWorkloadGrantAsync` is the issuer identifier of the other authorization server. Pass it exactly as it is listed in the portal. A trailing slash counts. `scopes` asks for some of the scopes that are listed for that server. Without it the grant carries all of them. The call returns a `WorkloadGrant` with `Grant`, `ExpiresIn`, `Scope` and `Audience`. Its `ToString()` does not print the grant.
+
+`RedeemWorkloadGrantAsync` sends the grant with one `resource`, the API or MCP server that the token is for. The grant is the only credential of this call. The SDK sends no client ID, no secret and no API key with it. `tokenEndpoint` is the token endpoint of the other authorization server, an absolute `https` URL. Without it the grant goes to the token endpoint of your own organization. The call returns a `TokenResponse`.
+
+A grant is valid for a few minutes and works once. The answer never holds a refresh token. When the access token expires, request a new grant and redeem it.
+
+Five things to know:
+
+- Use the agent's normal token. LumoAuth refuses a grant request that comes with a scope-narrowed agent token (`LumoAgentOptions.Scopes`, or `AuthenticateAsync` with scopes).
+- An agent with a DPoP signer (`LumoAgentOptions.Dpop`) sends a DPoP proof with both calls, and the access token is bound to the agent's key when the other server supports DPoP. Check `token.TokenType`. When it is `DPoP`, send the token as `Authorization: DPoP <token>`, with a proof from `agent.Dpop.CreateProof(method, url, token.AccessToken)` in the `DPoP` header.
+- LumoAuth answers `invalid_target` when the authorization server is not listed or the agent is not named for it, and `invalid_scope` for a scope that is not listed. Both throw `LumoAuthApiException` with that `Code`.
+- The SDK checks `tokenEndpoint` before it sends anything. The URL must start with `https://` in lower case (`http://` only for `localhost`, `127.0.0.1` and `[::1]`). It must not have a fragment, user information (`user:password@`) or white space. Any other value throws `LumoAuthValidationException`. The SDK sends none of the client's `DefaultHeaders` to that URL.
+- The SDK does not follow a redirect of the redeem call, so a grant never goes to another address. The `HttpClient` that the SDK creates follows no redirects. If you pass your own `HttpClient`, set `AllowAutoRedirect = false` on its handler.
+
+On a plain client the same calls are `lumo.Auth.RequestWorkloadGrantAsync(subjectToken, audience)`, which takes the agent's access token, and `lumo.Auth.RedeemWorkloadGrantAsync(grant, resource)`. A client with `LumoAuthOptions.Dpop` sends a DPoP proof with both.
+
+**Your organization as the authorization server.** When your organization accepts the agents of another platform (the platform is registered under **AI Agents → Agents → Agent platforms**), an agent of that platform redeems its grant at your token endpoint. With this SDK that is `lumo.Auth.RedeemWorkloadGrantAsync(grant, resource)` on a client that is configured for your organization, without `tokenEndpoint`.
+
 ### Verify requests from personal agents
 
 A personal agent acts for one user. It calls your API with the `Poppy-Session` header of the [Personal Agent Protocol](https://personalagentprotocol.org). `lumo.Poppy` asks LumoAuth to verify that header. LumoAuth answers which personal agent, user and Session the request is from, and whose account its access token is for.
@@ -1622,6 +1663,8 @@ The tables list each method, what it does and the credential or scope that it ne
 | `RefreshTokenAsync` | Gets new tokens with a refresh token. |
 | `ClientCredentialsAsync` | Runs the client credentials grant, with a secret or any `ClientAuthentication`. |
 | `TokenExchangeAsync` | Runs an RFC 8693 token exchange. |
+| `RequestWorkloadGrantAsync` | Asks LumoAuth for a Workload Authorization Grant that names an agent at another authorization server. |
+| `RedeemWorkloadGrantAsync` | Presents a Workload Authorization Grant at a token endpoint and returns the access token. |
 | `DeviceAuthorizationAsync`, `PollDeviceTokenAsync` | The device authorization grant (RFC 8628). |
 | `BackchannelAuthorizeAsync`, `PollBackchannelTokenAsync` | OpenID CIBA, poll mode. |
 | `IntrospectAsync` | Asks LumoAuth about a token (RFC 7662). |

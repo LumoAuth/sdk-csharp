@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **New:** Workload Authorization Grant (draft-carleton-workload-authz-grant-02).
+  `agent.RequestWorkloadGrantAsync(audience)` asks LumoAuth for a grant that names the agent at another
+  authorization server, and `agent.RedeemWorkloadGrantAsync(grant, resource, tokenEndpoint: ...)`
+  presents it there for an access token. The same calls are on `lumo.Auth`
+  (`RequestWorkloadGrantAsync`, `RedeemWorkloadGrantAsync`). A grant is valid for a few minutes and
+  works once. The grant is the only credential of the redeem call: the SDK sends no client ID, no
+  secret and no API key with it, and it follows no redirect. New record `WorkloadGrant` and constants
+  `AuthResource.WorkloadGrantTokenType`, `WorkloadGrantAssertionType`, `WorkloadGrantProfile` and
+  `JwtBearerGrant`. See "Get tokens from another authorization server" in the README.
+
 ## 1.8.0 — 2026-11-28
 
 - **New:** device authorization grant (RFC 8628): `lumo.Auth.DeviceAuthorizationAsync` and

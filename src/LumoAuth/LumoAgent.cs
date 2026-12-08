@@ -389,6 +389,74 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     public Task<AgentMcpToolDecision> AuthorizeMcpToolAsync(string serverId, string tool, AgentCallOptions? options, CancellationToken cancellationToken = default)
         => Client.Agents.AuthorizeMcpToolAsync(serverId, tool, options, cancellationToken);
 
+    // ── Workload Authorization Grant ──────────────────────────────────
+
+    /// <summary>
+    /// Asks LumoAuth for a grant that names this agent at another authorization server (a Workload Authorization
+    /// Grant, draft-carleton-workload-authz-grant-02). The organization lists that server in the portal under
+    /// Agents › Agent platforms and names the agents that get a grant for it. Present the grant at the server's token
+    /// endpoint to get an access token there:
+    /// <code>
+    /// WorkloadGrant grant = await agent.RequestWorkloadGrantAsync("https://auth.tickets.example");
+    /// TokenResponse token = await agent.RedeemWorkloadGrantAsync(
+    ///     grant, "https://tickets.example/mcp", tokenEndpoint: "https://auth.tickets.example/oauth/token");
+    /// </code>
+    /// <para>The agent signs in first when it holds no token. Use the agent's normal token: LumoAuth refuses a
+    /// scope-narrowed agent token here (<see cref="AuthenticateAsync"/> with scopes, or
+    /// <see cref="LumoAgentOptions.Scopes"/>). When the agent's token is DPoP-bound, the request carries a proof of
+    /// its key.</para>
+    /// <para>A grant is valid for a few minutes and works once. The agent keeps none: request one each time a token
+    /// is needed.</para>
+    /// </summary>
+    /// <param name="audience">The issuer identifier of the other authorization server, exactly as it is listed. A trailing slash counts.</param>
+    /// <param name="scopes">Some of the scopes that are listed for that server. Without them the grant carries all of them.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">an empty audience (no request is sent), or an answer that is not a grant</exception>
+    /// <exception cref="LumoAuthApiException">
+    /// LumoAuth refused: <c>invalid_target</c> (the server is not listed, or the agent is not named for it),
+    /// <c>invalid_scope</c>, <c>invalid_grant</c> or <c>budget_exceeded</c>; or the agent could not sign in
+    /// </exception>
+    public async Task<WorkloadGrant> RequestWorkloadGrantAsync(string audience, IEnumerable<string>? scopes = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(audience))
+        {
+            throw new LumoAuthValidationException("audience is required: the issuer identifier of the authorization server");
+        }
+        var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+        // A DPoP-bound agent token is accepted only with a proof of its key. A token that LumoAuth did not bind needs none.
+        var bound = Dpop is not null && string.Equals(_tokenType, Jose.DpopProofSigner.Scheme, StringComparison.OrdinalIgnoreCase);
+        return await Client.Auth.RequestWorkloadGrantCoreAsync(token, audience, scopes, null, bound, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Presents a grant at a token endpoint and gets an access token for <paramref name="resource"/>. The same call as
+    /// <see cref="AuthResource.RedeemWorkloadGrantAsync(string, string, IEnumerable{string}?, string?, CancellationToken)"/>:
+    /// the grant is the only credential, and the agent's own token is not sent. An agent with a
+    /// <see cref="LumoAgentOptions.Dpop"/> signer sends a DPoP proof, so the issued token is bound to the agent's key
+    /// when the authorization server supports DPoP: check <see cref="TokenResponse.TokenType"/>, and when it is
+    /// <c>DPoP</c>, send the token with the DPoP scheme and a proof from <c>agent.Dpop.CreateProof(method, url, accessToken)</c>.
+    /// The answer never holds a refresh token.
+    /// </summary>
+    /// <param name="assertion">The grant.</param>
+    /// <param name="resource">The one API or MCP server that the token is for (RFC 8707).</param>
+    /// <param name="scopes">Narrows what the authorization server would give.</param>
+    /// <param name="tokenEndpoint">
+    /// The token endpoint of the authorization server that the grant is for (absolute <c>https</c>). Without it, the
+    /// token endpoint of this agent's own organization.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">an empty grant or resource, or a token endpoint that is not an acceptable URL; no request is sent</exception>
+    /// <exception cref="LumoAuthApiException">the authorization server refused the grant</exception>
+    public Task<TokenResponse> RedeemWorkloadGrantAsync(string assertion, string resource, IEnumerable<string>? scopes = null, string? tokenEndpoint = null, CancellationToken cancellationToken = default)
+        => Client.Auth.RedeemWorkloadGrantAsync(assertion, resource, scopes, tokenEndpoint, cancellationToken);
+
+    /// <summary>
+    /// <see cref="RedeemWorkloadGrantAsync(string, string, IEnumerable{string}?, string?, CancellationToken)"/> with the
+    /// <see cref="WorkloadGrant"/> that <see cref="RequestWorkloadGrantAsync"/> returned.
+    /// </summary>
+    public Task<TokenResponse> RedeemWorkloadGrantAsync(WorkloadGrant grant, string resource, IEnumerable<string>? scopes = null, string? tokenEndpoint = null, CancellationToken cancellationToken = default)
+        => Client.Auth.RedeemWorkloadGrantAsync(grant, resource, scopes, tokenEndpoint, cancellationToken);
+
     // ── Generic requests ──────────────────────────────────────────────
 
     /// <summary>Sends an authenticated request to any endpoint. See <see cref="LumoAuthClient.RequestAsync{T}"/>.</summary>
