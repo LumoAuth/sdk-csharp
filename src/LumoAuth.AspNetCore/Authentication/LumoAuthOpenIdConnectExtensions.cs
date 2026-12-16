@@ -69,7 +69,8 @@ public static class LumoAuthOpenIdConnectExtensions
     /// added. An app on more than one server registers a shared one. A <c>StateDataFormat</c> that
     /// <paramref name="configure"/> sets is used instead.
     /// <para>A sign-out through this scheme also signs out of the app's session (the handler's sign-in
-    /// scheme, the cookie), so <c>HttpContext.SignOutAsync()</c> ends both sessions.</para>
+    /// scheme, the cookie), so <c>HttpContext.SignOutAsync()</c> ends both sessions. Every sign-out, also one of the
+    /// cookie alone, revokes the session's refresh token, and with it the access tokens issued with it.</para>
     /// <para>With <see cref="LumoAuthLoginOptions.UsePushedAuthorization"/> every authorization request is pushed to
     /// LumoAuth first (RFC 9126): by the handler itself where it has <c>PushedAuthorizationBehavior</c> (ASP.NET Core 9 and
     /// newer), else by the integration. A FAPI 2 sign-in adds <see cref="LumoAuthLoginOptions.PrivateKey"/>
@@ -92,6 +93,8 @@ public static class LumoAuthOpenIdConnectExtensions
             });
         // After every Configure of the app, so that an event handler of the app is kept and runs after this one.
         builder.Services.PostConfigure<OpenIdConnectOptions>(scheme, EndTheAppSessionOnSignOut);
+        // Whichever cookie scheme holds the session: only a session that this scheme started is concerned.
+        builder.Services.PostConfigureAll<CookieAuthenticationOptions>(options => SignOutRevocation.RevokeWhenTheSessionEnds(options, scheme));
         builder.Services.AddHttpContextAccessor();
         // The sign-out endpoint (MapLumoAuthSignOut) checks ASP.NET Core's antiforgery token.
         builder.Services.AddAntiforgery();
@@ -139,6 +142,8 @@ public static class LumoAuthOpenIdConnectExtensions
             }
             if (!string.IsNullOrEmpty(session) && session != context.Scheme.Name)
             {
+                // Here too: an app with its own cookie events (EventsType) does not run ours.
+                await SignOutRevocation.RevokeAsync(context.HttpContext, session, context.Scheme.Name).ConfigureAwait(false);
                 await context.HttpContext.SignOutAsync(session).ConfigureAwait(false);
             }
             await next(context).ConfigureAwait(false);

@@ -780,7 +780,7 @@ app.MapGet("/api/me", (ClaimsPrincipal user) => new
 }).RequireAuthorization();
 ```
 
-`AddLumoAuthBearer(o => o.PermissionsAsClaims = true)` also adds a `permission` claim for each granted permission. It makes one extra request per token, and the token needs the `authz:read` scope. A rejected token gives 401. If LumoAuth cannot be reached, authentication fails and the handler logs a warning.
+`AddLumoAuthBearer(o => o.PermissionsAsClaims = true)` also adds a `permission` claim for each granted permission. It makes one extra request per token, and the token needs the `authz:read` scope. A rejected token gives 401. If LumoAuth cannot be reached, no token is accepted: a protected endpoint answers 503, and the handler logs the cause as a warning.
 
 #### Sign users in with OpenID Connect
 
@@ -794,6 +794,8 @@ This call registers a cookie session as the default scheme and LumoAuth as the O
 LumoAuth accepts a `state` of at most 255 characters. So the handler keeps its sign-in data (the return address, the PKCE verifier and the correlation ID) on the server, encrypted, and sends only a 32-character key as `state`. The data waits in the app's `IDistributedCache` until the person comes back, at most for the handler's `RemoteAuthenticationTimeout` (15 minutes by default), and each key works once. When the app registers no `IDistributedCache`, the SDK adds an in-memory one. An app that runs on more than one server needs a shared cache, such as Redis or SQL Server, and shared data protection keys. To keep the sign-in data some other way, set `StateDataFormat` in the `configure` callback.
 
 To sign out, call `SignOutAsync` with no scheme (or with `LumoAuthDefaults.OpenIdConnectScheme`). It ends both sessions: it removes the app's cookie, then sends the browser to LumoAuth, which ends its own session and sends the browser back to `https://your-app/signout-callback-lumoauth`. Add that address to the application's **Post-logout redirect URIs** in the portal (**Configuration** tab, **Logout** section). Otherwise the person stays on LumoAuth's "You have been logged out" page.
+
+Every sign-out also revokes the refresh token of the session, and with it the access tokens issued with it. This includes a sign-out of the app's cookie alone (`SignOutAsync(LumoAuthDefaults.CookieScheme)`), which leaves the LumoAuth session open. If LumoAuth cannot be reached within 5 seconds, the person is signed out all the same, and a message is in the `LumoAuth.AspNetCore.SignOut` log. With `SaveTokens = false` the app holds no token, so there is nothing to revoke.
 
 `MapLumoAuthSignOut` adds a sign-out route that does this, and that another site cannot trigger:
 
@@ -890,7 +892,7 @@ Which credential runs the check depends on the authentication scheme:
 - **The scheme saved the caller's access token.** Both LumoAuth schemes do this. The check runs with that token, so it asks about the caller.
 - **No token was saved.** The check runs with the configured API key and names the signed-in user as the subject. That subject is the principal's `sub` claim, which is the user's LumoAuth ID for a LumoAuth sign-in. A principal whose `sub` is `agent_<id>` is checked as that agent. The API key then needs the `authz:check` scope.
 
-ABAC checks (`[RequireAbac]` and `AbacAsync`) are different, because the ABAC routes do not accept API keys. They always run with the user's own access token, and that token needs the `abac:read` scope. The SDK takes the token that the scheme saved. In a web app, that is the token that OpenID Connect saved at sign-in, so keep `SaveTokens` on (the default). If no token was saved, the SDK takes the token from the request's `Authorization: Bearer` header. If neither exists, the check is denied and a warning is logged. The SDK never sends the API key to the ABAC routes.
+ABAC checks (`[RequireAbac]` and `AbacAsync`) are different, because the ABAC routes do not accept API keys. They always run with the user's own access token, and that token needs the `abac:read` scope. The SDK takes the token of the authentication scheme that signed the request in. In a web app, that is the token that OpenID Connect saved at sign-in, so keep `SaveTokens` on (the default). In an API, it is the token that the bearer scheme verified. A token in the `Authorization` header that no scheme verified is never used, so a scheme of your own must save its token (`properties.StoreTokens`, with the name `access_token`). Without a token, the check is denied and a warning is logged. The SDK never sends the API key to the ABAC routes.
 
 A missing permission gives 403, and a request without a signed-in principal gives 401. If LumoAuth cannot be reached, the request is denied with 403 and a warning is logged. It never fails with a 500.
 
@@ -1739,7 +1741,7 @@ In `LumoAuth.AspNetCore.Poppy`:
 | A 404 with the code `SUBJECT_NOT_FOUND` on a check that uses `CheckOptions.ForUser` | The ID is not a LumoAuth user ID in this organization. An email address or your application's own user ID gives this error. | Pass the user's LumoAuth ID, the `sub` of the user's tokens. |
 | `LumoAuthValidationException` from `Abac.CheckBulkAsync` about one environment | The checks carry different `Context` values. The server applies one environment to every check in a bulk call. | Pass one environment as the second argument, or make separate `CheckAsync` calls. |
 | `Agents.MeAsync` returns an empty `Capabilities` list | The call used a user token without `authz:read`. | Request `authz:read`, or call it as the agent. |
-| `[RequireAbac]` always denies, and the log says that the request has no user access token | The scheme saved no user token, and the request has no `Authorization: Bearer` header. | Use a LumoAuth scheme that saves tokens (`SaveTokens`), and request `abac:read`. |
+| `[RequireAbac]` always denies, and the log says that the request has no user access token | The authentication scheme that signed the request in saved no user token. | Use a LumoAuth scheme that saves tokens (`SaveTokens`), and request `abac:read`. |
 | `[RequireAbac]` always denies with a 403 from LumoAuth in the log | The user token lacks `abac:read`. | Allow `abac:read` on the OAuth client and request it at sign-in. |
 | `invalid_grant` from a token exchange | The declared token type does not match the token. Or the subject is no longer active, or it is a JIT task token. | Declare the right `SubjectTokenType`, and exchange an active user's or agent's token. |
 | `invalid_request` from an on-behalf-of exchange with a refresh token | A refresh token cannot be the subject when an agent acts for a user. | Exchange the user's access token or ID token. |

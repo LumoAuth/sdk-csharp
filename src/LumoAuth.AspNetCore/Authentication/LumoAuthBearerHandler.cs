@@ -42,7 +42,14 @@ public sealed class LumoAuthBearerOptions : AuthenticationSchemeOptions
 /// </summary>
 public sealed class LumoAuthBearerHandler : AuthenticationHandler<LumoAuthBearerOptions>
 {
+    /// <summary>
+    /// The verified token with <see cref="LumoAuthBearerOptions.SaveToken"/> off, for the ABAC checks of this request.
+    /// It is a parameter, which is never stored, and not one of the saved tokens.
+    /// </summary>
+    internal const string UnsavedTokenParameter = "LumoAuth.AccessToken";
+
     private readonly LumoAuthClient _lumo;
+    private bool _unavailable;
 
     public LumoAuthBearerHandler(IOptionsMonitor<LumoAuthBearerOptions> options, ILoggerFactory logger, UrlEncoder encoder, LumoAuthClient lumo)
         : base(options, logger, encoder)
@@ -68,8 +75,7 @@ public sealed class LumoAuthBearerHandler : AuthenticationHandler<LumoAuthBearer
         }
         catch (LumoAuthException e)
         {
-            Logger.LogWarning(e, "LumoAuth userinfo failed while authenticating a bearer token");
-            return AuthenticateResult.Fail("LumoAuth is unavailable: " + e.Message);
+            return Unavailable(e);
         }
         if (string.IsNullOrWhiteSpace(info.Sub))
         {
@@ -81,9 +87,16 @@ public sealed class LumoAuthBearerHandler : AuthenticationHandler<LumoAuthBearer
         if (Options.PermissionsAsClaims)
         {
             using var asUser = _lumo.WithAccessToken(token);
-            foreach (var slug in await asUser.Permissions.ListSlugsAsync(Context.RequestAborted).ConfigureAwait(false))
+            try
             {
-                identity.AddClaim(new Claim(Options.PermissionClaimType, slug));
+                foreach (var slug in await asUser.Permissions.ListSlugsAsync(Context.RequestAborted).ConfigureAwait(false))
+                {
+                    identity.AddClaim(new Claim(Options.PermissionClaimType, slug));
+                }
+            }
+            catch (LumoAuthException e) when (e is not LumoAuthApiException { StatusCode: 401 or 403 })
+            {
+                return Unavailable(e);
             }
         }
 
@@ -92,11 +105,30 @@ public sealed class LumoAuthBearerHandler : AuthenticationHandler<LumoAuthBearer
         {
             properties.StoreTokens(new[] { new AuthenticationToken { Name = "access_token", Value = token } });
         }
+        else
+        {
+            properties.SetParameter(UnsavedTokenParameter, token);
+        }
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), properties, Scheme.Name));
+    }
+
+    /// <summary>Not a verdict about the token: the challenge answers 503, and the cause stays in the log.</summary>
+    private AuthenticateResult Unavailable(LumoAuthException cause)
+    {
+        Logger.LogWarning(cause, "LumoAuth could not be asked about a bearer token");
+        _unavailable = true;
+        return AuthenticateResult.Fail("LumoAuth is unavailable: " + cause.Message);
     }
 
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
+        if (_unavailable)
+        {
+            // No token is accepted while it cannot be checked, but a 401 would tell the client to drop a good one.
+            Response.StatusCode = 503;
+            Response.Headers.CacheControl = "no-store";
+            return Task.CompletedTask;
+        }
         Response.StatusCode = 401;
         Response.Headers.WWWAuthenticate = $"Bearer realm=\"{Options.Realm}\"";
         return Task.CompletedTask;

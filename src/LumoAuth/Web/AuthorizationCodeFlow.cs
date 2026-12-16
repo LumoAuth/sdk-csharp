@@ -303,7 +303,10 @@ public sealed class AuthorizationCodeFlow
     /// <summary>Blocks open redirects through a return-to parameter: only same-origin absolute paths pass.</summary>
     public static string SanitizeReturnTo(string? value, string fallback)
     {
-        if (value is null || !value.StartsWith('/') || value.StartsWith("//", StringComparison.Ordinal) || value.StartsWith("/\\", StringComparison.Ordinal))
+        // Browsers read a backslash as a slash and drop tabs and line breaks, so "/\evil.com" and "/<tab>/evil.com"
+        // both lead to evil.com.
+        if (value is null || !value.StartsWith('/') || value.StartsWith("//", StringComparison.Ordinal)
+            || value.Any(c => c == '\\' || char.IsControl(c)))
         {
             return fallback;
         }

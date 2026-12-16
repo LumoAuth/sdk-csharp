@@ -32,7 +32,7 @@ public class AbacUserTokenTests
     }
 
     [Fact]
-    public async Task WithoutSavedTokensTheIncomingBearerTokenIsUsed()
+    public async Task WithoutSavedTokensTheVerifiedBearerTokenIsUsed()
     {
         await using var app = new TestApp(bearer: false, configure: b =>
             b.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer(o => o.SaveToken = false));
@@ -50,15 +50,17 @@ public class AbacUserTokenTests
     }
 
     [Fact]
-    public async Task ACustomSchemeWithABearerHeaderUsesThatToken()
+    public async Task ABearerHeaderThatNoSchemeVerifiedIsNeverUsed()
     {
-        await using var app = HeaderSchemeApp(new ListLoggerProvider());
+        var logs = new ListLoggerProvider();
+        await using var app = HeaderSchemeApp(logs);
         var request = new HttpRequestMessage(HttpMethod.Get, "/abac/7");
         request.Headers.Add(TestUserHandler.HeaderName, "u1");
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "user-token");
         using var response = await app.Client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("Bearer user-token", app.Server.Requests.Single(r => r.Path == AbacPath).Header("Authorization"));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.DoesNotContain(app.Server.Requests, r => r.Header("Authorization") is not null);
+        Assert.Contains(logs.Messages, m => m.Contains("no user access token"));
     }
 
     [Fact]

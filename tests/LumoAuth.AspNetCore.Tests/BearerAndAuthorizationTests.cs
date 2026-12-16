@@ -1,6 +1,7 @@
 using LumoAuth.AspNetCore.Authentication;
 using System.Net;
 using LumoAuth.AspNetCore.Authorization;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 using static LumoAuth.Tests.Support.FakeServer;
 
@@ -149,6 +150,30 @@ public class BearerAndAuthorizationTests : IAsyncLifetime
         _app.Server.On("/api/v1/authz/check", FakeServer_Reply500());
         using var response = await _app.GetAsync("/edit", "user-token");
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ATokenThatCannotBeCheckedIsA503WithoutDetails()
+    {
+        _app.Server.On("/orgs/acme/api/v1/oauth/userinfo", FakeServer_Reply500());
+        using var response = await _app.GetAsync("/me", "user-token");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Empty(response.Headers.WwwAuthenticate);
+        Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
+        Assert.Equal("", await response.Content.ReadAsStringAsync());
+        using var home = await _app.GetAsync("/public", "user-token");
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+    }
+
+    [Fact]
+    public async Task PermissionsThatCannotBeListedAreA503()
+    {
+        await using var app = new TestApp(bearer: false, configure: b =>
+            b.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer(o => o.PermissionsAsClaims = true));
+        app.Server.On("/api/v1/authz/permissions", FakeServer_Reply500());
+        using var response = await app.GetAsync("/me", "user-token");
+        Assert.Contains(app.Server.Requests, r => r.Path == "/api/v1/authz/permissions");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
     }
 
     private static LumoAuth.Tests.Support.FakeServer.Reply FakeServer_Reply500() => LumoAuth.Tests.Support.FakeServer.Reply.Json(500, new { error = "boom" });

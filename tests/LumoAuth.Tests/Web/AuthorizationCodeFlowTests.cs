@@ -75,6 +75,8 @@ public class AuthorizationCodeFlowTests
     [InlineData("/dashboard", "/dashboard")]
     [InlineData("//evil.com", "/")]
     [InlineData("/\\evil.com", "/")]
+    [InlineData("/\t/evil.com", "/")]
+    [InlineData("/\n/evil.com", "/")]
     [InlineData("https://evil.com", "/")]
     [InlineData(null, "/")]
     public void SanitizesReturnTo(string? value, string expected)

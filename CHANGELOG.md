@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Security:** the return address of a sign-in (`returnTo`) is refused when it contains a backslash, a tab
+  or a line break. A browser reads such a path as the address of another site, so a link to your
+  login route could send the person there after the sign-in.
+- **Security (`LumoAuth.AspNetCore`):** a sign-out revokes the refresh token of the session, and with it the
+  access tokens issued with it. Before, the app only deleted its cookie, and the tokens stayed valid until
+  they expired. A sign-out of the app's cookie alone does it too. When LumoAuth cannot be reached, the
+  person is signed out all the same.
+- **Fixed (`LumoAuth.AspNetCore`):** in an application with cookie sign-in and bearer tokens,
+  `[RequirePermission]`, `[RequireAbac]`, `[RequireRelation]` and `ILumoAuthorization` check each request
+  with the token of the scheme that signed it in. They read the token of the default scheme, so a bearer
+  call got 403, or was checked with the token of a browser session that came along.
+- **Changed (`LumoAuth.AspNetCore`):** a token in the `Authorization` header that no authentication scheme
+  verified is never used. ABAC checks took it when the scheme had saved none. An authentication scheme of
+  your own that verifies a token must save it: `properties.StoreTokens(...)` with the name `access_token`
+  (`SaveToken` with `AddJwtBearer`, on by default). Without a saved token an ABAC check is denied, and a
+  warning is logged. `AddLumoAuthBearer(o => o.SaveToken = false)` needs no change.
+- **Fixed (`LumoAuth.AspNetCore`):** the bearer scheme answers 503 (`Cache-Control: no-store`) when LumoAuth
+  cannot be asked about a token. It answered 401. No token is accepted meanwhile, and the cause is in the log.
+
 - **New:** Workload Authorization Grant (draft-carleton-workload-authz-grant-02).
   `agent.RequestWorkloadGrantAsync(audience)` asks LumoAuth for a grant that names the agent at another
   authorization server, and `agent.RedeemWorkloadGrantAsync(grant, resource, tokenEndpoint: ...)`

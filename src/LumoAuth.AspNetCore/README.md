@@ -102,7 +102,8 @@ The attributes and `ILumoAuthorization` run a live LumoAuth check for each reque
 ABAC checks (`[RequireAbac]` and `ILumoAuthorization.AbacAsync`) always run with the user's own access token, because the ABAC routes do not accept API keys. The token needs the `abac:read` scope:
 
 - After an OpenID Connect sign-in, the SDK takes the token that the handler saved. Keep `Login:SaveTokens` on (the default) and add `abac:read` to `Login:Scopes`.
-- On an API request, the SDK takes the token that the bearer scheme saved. If no token was saved, it takes the token from the `Authorization: Bearer` header.
+- On an API request, the SDK takes the token that the bearer scheme verified.
+- An authentication scheme of your own must save its token (`properties.StoreTokens`, with the name `access_token`). A token in the `Authorization` header that no scheme verified is never used.
 - If neither exists, the check is denied and a warning is logged. The SDK never sends the API key to the ABAC routes.
 
 A missing permission gives 403, and a request without a signed-in principal gives 401. If LumoAuth cannot be reached, the request is denied with 403 and a warning is logged.

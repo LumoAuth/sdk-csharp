@@ -9,9 +9,9 @@ namespace LumoAuth.AspNetCore.Authorization;
 /// <summary>
 /// The current principal, the client to check with, and the options that scope the check to them.
 /// <para><see cref="UserAccessToken"/> is the signed-in user's own access token, when the request has
-/// one: the token that the authentication scheme saved (<c>HttpContext.GetTokenAsync("access_token")</c>),
-/// or else the incoming <c>Authorization: Bearer</c> token. ABAC checks need it, because the ABAC routes
-/// refuse API keys. It is null when neither is available.</para>
+/// one: the token of the authentication scheme that signed this request in. A token that no scheme verified is
+/// never used, also not one in the <c>Authorization</c> header. ABAC checks need it, because the ABAC routes
+/// refuse API keys. It is null when the scheme has no token.</para>
 /// </summary>
 public sealed record LumoAuthPrincipal(string Name, LumoAuthClient Client, CheckOptions Options, string? UserAccessToken = null)
 {
@@ -153,12 +153,12 @@ public sealed class LumoAuthorization : ILumoAuthorization
     /// <summary>The warning logged when an ABAC check is denied for want of a user access token.</summary>
     internal const string NoUserTokenMessage =
         "LumoAuth ABAC check {ResourceType}/{Action} denied: the request has no user access token. "
-        + "ABAC needs the signed-in user's token with the abac:read scope (save tokens on the authentication scheme, "
-        + "or send an Authorization: Bearer token); the organization API key is not accepted.";
+        + "ABAC needs the signed-in user's token with the abac:read scope (save tokens on the authentication scheme "
+        + "that signs the request in); the organization API key is not accepted.";
 
     /// <summary>
-    /// Resolves the principal of a request: its name, a client that checks under its saved token when
-    /// there is one (else the API-key client), and the user access token for ABAC.
+    /// Resolves the principal of a request: its name, a client that checks under the token of the scheme
+    /// that signed it in when there is one (else the API-key client), and the user access token for ABAC.
     /// </summary>
     internal static async Task<LumoAuthPrincipal> ResolveAsync(HttpContext context, LumoAuthClient lumo)
     {
@@ -167,39 +167,71 @@ public sealed class LumoAuthorization : ILumoAuthorization
         {
             throw new LumoAuthPrincipalException("no authenticated principal for the LumoAuth check");
         }
-        var name = user.FindFirst(LumoAuthDefaults.NameClaimType)?.Value
-                   ?? user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-                   ?? user.Identity.Name
-                   ?? throw new LumoAuthPrincipalException("the authenticated principal has no sub claim");
-        string? token = null;
+        var name = SubjectOf(user) ?? throw new LumoAuthPrincipalException("the authenticated principal has no sub claim");
         var session = context.RequestServices?.GetService(typeof(Authentication.LumoAuthSessionTokens)) as Authentication.LumoAuthSessionTokens;
-        try
+        string? unsaved = null;
+        foreach (var result in await AuthenticatedByAsync(context, name).ConfigureAwait(false))
         {
-            // The session's token, renewed when it is about to expire; else whatever the default scheme saved.
-            token = session is not null ? await session.GetAccessTokenAsync(context.RequestAborted).ConfigureAwait(false) : null;
-            token ??= await context.GetTokenAsync("access_token").ConfigureAwait(false);
+            // A session's token is renewed when it is about to expire, and has the session's DPoP key.
+            if (session is not null && await session.IsSessionSchemeAsync(context, result.Ticket?.AuthenticationScheme).ConfigureAwait(false))
+            {
+                if (await session.GetAccessTokenAsync(context.RequestAborted).ConfigureAwait(false) is { Length: > 0 } own)
+                {
+                    return new LumoAuthPrincipal(name, session.Dpop is { } dpop ? lumo.WithAccessToken(own, dpop) : lumo.WithAccessToken(own), CheckOptions.None, own);
+                }
+            }
+            else if (result.Properties?.GetTokenValue("access_token") is { Length: > 0 } saved)
+            {
+                return new LumoAuthPrincipal(name, lumo.WithAccessToken(saved), CheckOptions.None, saved);
+            }
+            unsaved ??= result.Properties?.GetParameter<string>(Authentication.LumoAuthBearerHandler.UnsavedTokenParameter);
         }
-        catch (InvalidOperationException)
-        {
-            // No default authentication scheme that can hand back tokens: fall through to the API key.
-        }
-        return string.IsNullOrEmpty(token)
-            ? new LumoAuthPrincipal(name, lumo, SubjectOptions(name), IncomingBearerToken(context.Request))
-            : new LumoAuthPrincipal(name, session?.Dpop is { } dpop ? lumo.WithAccessToken(token, dpop) : lumo.WithAccessToken(token), CheckOptions.None, token);
+        return new LumoAuthPrincipal(name, lumo, SubjectOptions(name), unsaved);
     }
 
-    /// <summary>The token of an incoming <c>Authorization: Bearer</c> header, or null.</summary>
-    internal static string? IncomingBearerToken(HttpRequest request)
+    /// <summary>
+    /// The results of the authentication schemes that signed this request in as <paramref name="name"/>. An application
+    /// can have several schemes (a cookie for its pages, bearer tokens for its API), and a request can carry the
+    /// credentials of more than one: only the token of the scheme that gave the principal may act for it. A token that
+    /// no scheme verified, such as a header next to a cookie session, is never used.
+    /// </summary>
+    private static async Task<IReadOnlyList<AuthenticateResult>> AuthenticatedByAsync(HttpContext context, string name)
     {
-        var header = request.Headers.Authorization.ToString();
-        const string Prefix = "Bearer ";
-        if (header.Length > Prefix.Length && header.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+        var results = new List<AuthenticateResult>();
+        if (context.RequestServices?.GetService(typeof(IAuthenticationSchemeProvider)) is not IAuthenticationSchemeProvider schemes)
         {
-            var token = header[Prefix.Length..].Trim();
-            return token.Length > 0 ? token : null;
+            return results;
         }
-        return null;
+        // UseAuthentication leaves its result here, and UseAuthorization the one of a policy with its own schemes
+        // (joined with ';' and without their tokens, so each scheme is asked again; handlers keep their result).
+        var ticketScheme = context.Features.Get<IAuthenticateResultFeature>()?.AuthenticateResult?.Ticket?.AuthenticationScheme;
+        var names = new List<string>();
+        foreach (var candidate in (ticketScheme ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (await schemes.GetSchemeAsync(candidate).ConfigureAwait(false) is not null)
+            {
+                names.Add(candidate);
+            }
+        }
+        if (names.Count == 0 && (await schemes.GetDefaultAuthenticateSchemeAsync().ConfigureAwait(false))?.Name is { } byDefault)
+        {
+            names.Add(byDefault); // the application set HttpContext.User itself
+        }
+        foreach (var scheme in names)
+        {
+            var result = await context.AuthenticateAsync(scheme).ConfigureAwait(false);
+            if (result.Succeeded && string.Equals(SubjectOf(result.Principal), name, StringComparison.Ordinal))
+            {
+                results.Add(result);
+            }
+        }
+        return results;
     }
+
+    private static string? SubjectOf(System.Security.Claims.ClaimsPrincipal user)
+        => user.FindFirst(LumoAuthDefaults.NameClaimType)?.Value
+           ?? user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+           ?? user.Identity?.Name;
 
     /// <summary>
     /// Check options for a principal checked under the configured API key. LumoAuth token subjects are

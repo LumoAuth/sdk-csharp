@@ -4,6 +4,7 @@ using LumoAuth.AspNetCore.Authentication;
 using LumoAuth.Jose;
 using LumoAuth.Tests.Support;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -45,7 +46,7 @@ public sealed class FapiSignInTests : IAsyncDisposable
         _appKey.Dispose();
     }
 
-    private TestApp App(Dictionary<string, string?>? login = null, Action<OpenIdConnectOptions>? oidc = null)
+    private TestApp App(Dictionary<string, string?>? login = null, Action<OpenIdConnectOptions>? oidc = null, Action<IServiceCollection>? services = null)
     {
         var config = new Dictionary<string, string?>
         {
@@ -78,12 +79,26 @@ public sealed class FapiSignInTests : IAsyncDisposable
                 };
                 oidc?.Invoke(o);
             });
+            services?.Invoke(builder.Services);
             builder.Services.AddHttpClient("orders", c => c.BaseAddress = new Uri(Url)).ConfigurePrimaryHttpMessageHandler(() => _server).AddLumoAuthUserToken();
         }, bearer: false, server: _server, endpoints: app =>
         {
             app.MapGet("/session-token", async (LumoAuthSessionTokens tokens) => await tokens.GetAccessTokenAsync() ?? "none").RequireAuthorization();
             app.MapGet("/orders", async (IHttpClientFactory factory) => await factory.CreateClient("orders").GetStringAsync("/api/orders")).RequireAuthorization();
             app.MapPost("/logout", (HttpContext context) => context.SignOutAsync(new AuthenticationProperties { RedirectUri = "/" }));
+            app.MapPost("/logout-cookie", (HttpContext context) => context.SignOutAsync(LumoAuthDefaults.CookieScheme));
+            app.MapPost("/logout-both", async (HttpContext context) =>
+            {
+                await context.SignOutAsync(LumoAuthDefaults.CookieScheme);
+                await context.SignOutAsync(LumoAuthDefaults.OpenIdConnectScheme, new AuthenticationProperties { RedirectUri = "/" });
+            });
+            app.MapGet("/other-sign-in", (HttpContext context) =>
+            {
+                var properties = new AuthenticationProperties();
+                properties.Items[".AuthScheme"] = "Google";
+                properties.StoreTokens(new[] { new AuthenticationToken { Name = "refresh_token", Value = "google-rt" } });
+                return context.SignInAsync(LumoAuthDefaults.CookieScheme, new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(new[] { new System.Security.Claims.Claim("sub", "u1") }, "Google")), properties);
+            });
         });
         // The organization's discovery document names every endpoint; ID tokens and JARM answers are signed with its key.
         _server.On(Api + "/.well-known/openid-configuration", Reply.Json(new
@@ -228,6 +243,83 @@ public sealed class FapiSignInTests : IAsyncDisposable
         var endSession = QueryHelpers.ParseQuery(logout.Headers.Location!.Query);
         Assert.StartsWith(Url + Api + "/oauth/logout", logout.Headers.Location!.ToString());
         Assert.Equal("u1", Jwt.Claims(endSession["id_token_hint"].ToString()).GetProperty("sub").GetString());
+
+        // 7. The sign-out revoked the renewed refresh token, once, with a client assertion and no secret.
+        var revocation = Assert.Single(_server.Requests, r => r.Path == Api + "/oauth/revoke").Form();
+        Assert.Equal("rt-2", revocation["token"]);
+        Assert.Equal("refresh_token", revocation["token_type_hint"]);
+        Assert.Equal(_issuer.Issuer, Jwt.Claims(revocation["client_assertion"]).GetProperty("aud").GetString());
+        Assert.False(revocation.ContainsKey("client_secret"));
+    }
+
+    private IEnumerable<string> Revoked() => _server.Requests.Where(r => r.Path == Api + "/oauth/revoke").Select(r => r.Form()["token"]);
+
+    [Theory]
+    [InlineData("/logout-cookie")]
+    [InlineData("/logout-both")]
+    [InlineData("/signout-oidc?front-channel")]
+    public async Task EveryWayOutOfTheSessionRevokesItsTokensOnce(string path)
+    {
+        App();
+        _server.On(Api + "/oauth/revoke", Reply.Json(new { }));
+        await SignInAsync();
+        if (path.StartsWith("/signout-oidc", StringComparison.Ordinal))
+        {
+            path = "/signout-oidc?iss=" + Uri.EscapeDataString(_issuer.Issuer) + "&sid=op-session-1";
+        }
+        using (await Send(path.StartsWith("/signout-oidc", StringComparison.Ordinal) ? HttpMethod.Get : HttpMethod.Post, path))
+        {
+        }
+        Assert.Equal(new[] { "rt-1" }, Revoked());
+        Assert.DoesNotContain(_cookies.Keys, c => c.Contains("LumoAuthCookie", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ASignOutCompletesWhenTheRevocationFails()
+    {
+        App();
+        _server.On(Api + "/oauth/revoke", _ => throw new HttpRequestException("LumoAuth is down"));
+        await SignInAsync();
+        using var logout = await Send(HttpMethod.Post, "/logout");
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.StartsWith(Url + Api + "/oauth/logout", logout.Headers.Location!.ToString());
+        Assert.DoesNotContain(_cookies.Keys, c => c.Contains("LumoAuthCookie", StringComparison.Ordinal));
+        Assert.Equal(new[] { "rt-1" }, Revoked());
+    }
+
+    [Fact]
+    public async Task TheTokenOfAnotherProviderIsNeverSentToLumoAuth()
+    {
+        App();
+        _server.On(Api + "/oauth/revoke", Reply.Json(new { }));
+        // The app signed the person in with something else, in the same cookie.
+        using (await Send(HttpMethod.Get, "/other-sign-in"))
+        {
+        }
+        Assert.NotEmpty(_cookies);
+        using var logout = await Send(HttpMethod.Post, "/logout");
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Empty(Revoked());
+    }
+
+    [Fact]
+    public async Task AnAppWithItsOwnCookieEventsRevokesAtAFullSignOut()
+    {
+        App(services: services =>
+        {
+            services.AddScoped<OwnCookieEvents>();
+            services.PostConfigure<CookieAuthenticationOptions>(LumoAuthDefaults.CookieScheme, o => o.EventsType = typeof(OwnCookieEvents));
+        });
+        _server.On(Api + "/oauth/revoke", Reply.Json(new { }));
+        await SignInAsync();
+        using (await Send(HttpMethod.Post, "/logout"))
+        {
+        }
+        Assert.Equal(new[] { "rt-1" }, Revoked());
+    }
+
+    private sealed class OwnCookieEvents : CookieAuthenticationEvents
+    {
     }
 
     [Fact]

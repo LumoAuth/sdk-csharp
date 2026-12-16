@@ -121,6 +121,23 @@ public sealed class LumoAuthSessionTokens
         return true;
     }
 
+    /// <summary>Whether a scheme is the one that holds the LumoAuth session.</summary>
+    internal async Task<bool> IsSessionSchemeAsync(HttpContext http, string? scheme)
+    {
+        if (scheme is null)
+        {
+            return false;
+        }
+        try
+        {
+            return string.Equals(await SessionSchemeAsync(http).ConfigureAwait(false), scheme, StringComparison.Ordinal);
+        }
+        catch (InvalidOperationException)
+        {
+            return false; // no sign-in scheme
+        }
+    }
+
     private async Task<string> SessionSchemeAsync(HttpContext http)
     {
         var scheme = _oidc.Get(_session.Value.OpenIdConnectScheme).SignInScheme;
