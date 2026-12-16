@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0 — 2026-12-16
+
 - **Security:** the return address of a sign-in (`returnTo`) is refused when it contains a backslash, a tab
   or a line break. A browser reads such a path as the address of another site, so a link to your
   login route could send the person there after the sign-in.
