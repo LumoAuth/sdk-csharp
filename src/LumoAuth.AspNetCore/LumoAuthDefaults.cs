@@ -21,6 +21,9 @@ public static class LumoAuthDefaults
     /// <summary>The claim type carrying each agent capability slug.</summary>
     public const string CapabilityClaimType = "capability";
 
+    /// <summary>The claim type that the bearer scheme issues scopes under, one claim for each scope value.</summary>
+    public const string ScopeClaimType = "scope";
+
     /// <summary>The claim type carrying each granted permission slug (when enabled).</summary>
     public const string PermissionClaimType = "permission";
 

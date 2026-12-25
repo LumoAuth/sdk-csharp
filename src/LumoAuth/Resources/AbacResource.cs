@@ -31,7 +31,7 @@ public sealed class AbacResource
     {
         ArgumentNullException.ThrowIfNull(check);
         return await _http.CallAsync<AbacDecision>(Routes.AbacCheck, null, ApiRequest.Json(check.ToBody()), cancellationToken).ConfigureAwait(false)
-               ?? throw new LumoAuthValidationException("the ABAC check returned no body");
+               ?? throw UnreadableAnswer.Error("the ABAC check returned no body");
     }
 
     /// <summary><see cref="CheckAsync(AbacCheck, CancellationToken)"/> for a resource type, action and optional resource ID.</summary>
@@ -41,9 +41,9 @@ public sealed class AbacResource
     }
 
     /// <summary><see cref="CheckAsync(AbacCheck, CancellationToken)"/> reduced to a boolean.</summary>
-    public async Task<bool> IsAllowedAsync(AbacCheck check, CancellationToken cancellationToken = default)
+    public Task<bool> IsAllowedAsync(AbacCheck check, CancellationToken cancellationToken = default)
     {
-        return (await CheckAsync(check, cancellationToken).ConfigureAwait(false)).Allowed;
+        return UnreadableAnswer.IsFalse(CheckAsync(check, cancellationToken), decision => decision.Allowed);
     }
 
     /// <summary>

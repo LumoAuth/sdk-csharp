@@ -121,6 +121,23 @@ public sealed class LumoAuthSessionTokens
         return true;
     }
 
+    /// <summary>
+    /// Ends the session of this request: LumoAuth refused its refresh token, so the person must sign in again. Only the
+    /// application's own session is removed. The sign-out still asks LumoAuth to revoke the tokens, and a failure of
+    /// that request never keeps the session.
+    /// </summary>
+    internal async Task EndAsync(HttpContext http)
+    {
+        try
+        {
+            await http.SignOutAsync(await SessionSchemeAsync(http).ConfigureAwait(false)).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            // No sign-in scheme holds a session: there is nothing to end.
+        }
+    }
+
     /// <summary>Whether a scheme is the one that holds the LumoAuth session.</summary>
     internal async Task<bool> IsSessionSchemeAsync(HttpContext http, string? scheme)
     {

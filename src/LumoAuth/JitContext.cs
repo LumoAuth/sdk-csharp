@@ -51,6 +51,10 @@ public sealed class JitContext : IAsyncDisposable
     private volatile string? _delegatedToken;
     private volatile string? _taskId;
     private volatile string? _caepSessionId;
+    private volatile string? _parentTaskId;
+
+    /// <summary>One trace for the task: every LumoAuth request of this context carries its trace ID.</summary>
+    private readonly object _trace = TraceContext.NewCall();
 
     /// <summary>A JIT context over an authenticated token source (normally a <see cref="LumoAgent"/>).</summary>
     public JitContext(ITokenSource source) : this(source, null)
@@ -71,6 +75,7 @@ public sealed class JitContext : IAsyncDisposable
             OrgId = source.OrgId,
             CustomDomain = source.CustomDomain,
             TokenProvider = BearerAsync,
+            AgentApiKey = (source as LumoAgent)?.OwnApiKey,
             HttpClient = (source as LumoAgent)?.Client.Transport.HttpClient,
         });
     }
@@ -84,12 +89,20 @@ public sealed class JitContext : IAsyncDisposable
     /// <summary>The CAEP session ID for the current task, when the server issued one.</summary>
     public string? CaepSessionId => _caepSessionId;
 
+    /// <summary>The task that the current task is a step of, as LumoAuth answered it, or null.</summary>
+    public string? ParentTaskId => _parentTaskId;
+
     private async ValueTask<string?> BearerAsync(CancellationToken cancellationToken)
     {
         var delegated = _delegatedToken;
         if (!string.IsNullOrEmpty(delegated))
         {
             return delegated;
+        }
+        if (_source is LumoAgent { UsesApiKey: true })
+        {
+            // No token: the transport of this context sends the agent's key to the JIT routes of LumoAuth, and to no other origin.
+            return null;
         }
         var token = await _source.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrEmpty(token))
@@ -108,10 +121,12 @@ public sealed class JitContext : IAsyncDisposable
     /// </summary>
     public async Task DelegateOnBehalfOfAsync(string userToken, CancellationToken cancellationToken = default)
     {
+        TraceContext.BeginCall(_trace);
         if (string.IsNullOrWhiteSpace(userToken))
         {
             throw new LumoAuthValidationException("a user token is required");
         }
+        (_source as LumoAgent)?.RequireOAuthCredential("JitContext.DelegateOnBehalfOfAsync");
         var agentToken = await _source.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
         var exchanged = await _client.Auth.TokenExchangeAsync(new TokenExchangeRequest(userToken) { ActorToken = agentToken }, cancellationToken).ConfigureAwait(false);
         _delegatedToken = exchanged.AccessToken;
@@ -122,9 +137,11 @@ public sealed class JitContext : IAsyncDisposable
     /// <summary>Opens an ephemeral task and makes it the context's current task.</summary>
     public async Task<JitTask> CreateTaskAsync(CreateTaskRequest? request = null, CancellationToken cancellationToken = default)
     {
+        TraceContext.BeginCall(_trace);
         var task = await _client.Jit.CreateTaskAsync(request, cancellationToken).ConfigureAwait(false);
         _taskId = task.TaskId;
         _caepSessionId = task.CaepSessionId;
+        _parentTaskId = task.ParentTaskId;
         return task;
     }
 
@@ -141,6 +158,8 @@ public sealed class JitContext : IAsyncDisposable
         }
         _taskId = null;
         _caepSessionId = null;
+        _parentTaskId = null;
+        TraceContext.BeginCall(_trace);
         await _client.Jit.CompleteTaskAsync(current, cancellationToken).ConfigureAwait(false);
     }
 
@@ -151,14 +170,15 @@ public sealed class JitContext : IAsyncDisposable
     }
 
     /// <summary>Closes a task (the current one when <paramref name="taskId"/> is null) with an outcome and audit notes.</summary>
-    public Task<IReadOnlyDictionary<string, JsonElement>> EvaluateTaskAsync(EvaluateTaskRequest? request = null, string? taskId = null, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyDictionary<string, JsonElement>> EvaluateTaskAsync(EvaluateTaskRequest? request = null, string? taskId = null, CancellationToken cancellationToken = default)
     {
         var target = string.IsNullOrWhiteSpace(taskId) ? _taskId : taskId;
         if (target is null)
         {
             throw new LumoAuthConfigException("no active task - call CreateTaskAsync first");
         }
-        return _client.Jit.EvaluateTaskAsync(target, request, cancellationToken);
+        TraceContext.BeginCall(_trace);
+        return await _client.Jit.EvaluateTaskAsync(target, request, cancellationToken).ConfigureAwait(false);
     }
 
     // ── Permission requests ───────────────────────────────────────────
@@ -178,6 +198,7 @@ public sealed class JitContext : IAsyncDisposable
         {
             throw new LumoAuthConfigException("no active task - call CreateTaskAsync first");
         }
+        TraceContext.BeginCall(_trace);
         var result = await _client.Jit.RequestAsync(new PermissionRequest(target, authorizationDetails)
         {
             Justification = opts.Justification,
@@ -208,16 +229,25 @@ public sealed class JitContext : IAsyncDisposable
     }
 
     /// <summary>The current state of a permission request.</summary>
-    public Task<JitRequest> StatusAsync(string requestId, CancellationToken cancellationToken = default)
-        => _client.Jit.StatusAsync(requestId, cancellationToken);
+    public async Task<JitRequest> StatusAsync(string requestId, CancellationToken cancellationToken = default)
+    {
+        TraceContext.BeginCall(_trace);
+        return await _client.Jit.StatusAsync(requestId, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>Exchanges an approved request for a short-lived JIT access token.</summary>
     public async Task<string> TokenAsync(string requestId, CancellationToken cancellationToken = default)
-        => (await _client.Jit.TokenAsync(requestId, cancellationToken).ConfigureAwait(false)).AccessToken;
+    {
+        TraceContext.BeginCall(_trace);
+        return (await _client.Jit.TokenAsync(requestId, cancellationToken).ConfigureAwait(false)).AccessToken;
+    }
 
     /// <summary>The requests awaiting human approval.</summary>
-    public Task<IReadOnlyList<JitRequest>> PendingRequestsAsync(CancellationToken cancellationToken = default)
-        => _client.Jit.PendingAsync(cancellationToken);
+    public async Task<IReadOnlyList<JitRequest>> PendingRequestsAsync(CancellationToken cancellationToken = default)
+    {
+        TraceContext.BeginCall(_trace);
+        return await _client.Jit.PendingAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     // ── Making calls with JIT tokens ──────────────────────────────────
 
@@ -241,6 +271,12 @@ public sealed class JitContext : IAsyncDisposable
     /// </summary>
     public async Task<HttpResponseMessage> CallWithEscalationAsync(string method, string url, object? body = null, RequestOptions? options = null, CancellationToken cancellationToken = default)
     {
+        TraceContext.BeginCall(_trace);
+        if (string.IsNullOrEmpty(_delegatedToken))
+        {
+            // The first attempt carries the agent's own token to the resource server. An API key never goes there.
+            (_source as LumoAgent)?.RequireOAuthCredential("JitContext.CallWithEscalationAsync");
+        }
         var bearer = await BearerAsync(cancellationToken).ConfigureAwait(false);
         var response = await _client.Transport.SendRawAsync(method, url, RequestWith(body, bearer!), cancellationToken).ConfigureAwait(false);
         if ((int)response.StatusCode != 403)
@@ -274,8 +310,9 @@ public sealed class JitContext : IAsyncDisposable
 
     private static ApiRequest RequestWith(object? body, string bearer)
     {
+        // The token is for the server that the caller names. Nothing else of the client goes there.
         var request = body is null ? ApiRequest.Empty() : ApiRequest.Json(body);
-        return request.Header("Authorization", "Bearer " + bearer);
+        return request.Header("Authorization", "Bearer " + bearer).ForOtherServers();
     }
 
     /// <summary>Reads the base64-encoded RFC 9396 object a resource server sends in Insufficient-Authorization-Details.</summary>

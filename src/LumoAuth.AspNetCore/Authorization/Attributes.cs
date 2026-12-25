@@ -13,8 +13,10 @@ namespace LumoAuth.AspNetCore.Authorization;
 ///
 /// app.MapPost("/invoices/{id}/approve", Approve).RequirePermission("invoice.approve");
 /// </code>
-/// A missing permission is a 403; no signed-in principal is a 401. The check runs server-side under
-/// the caller's token when one was saved, otherwise with the application's API key on their behalf.
+/// A missing permission is a 403; no signed-in principal is a 401. When LumoAuth gives no decision, the answer is
+/// 503 (LumoAuth could not answer) or 502 (LumoAuth refused the application's credential), and the request never
+/// passes. The check runs server-side under the caller's token when one was saved, otherwise with the application's
+/// API key on their behalf. The API key then needs the <c>authz:check</c> scope.
 /// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
 public sealed class RequirePermissionAttribute : AuthorizeAttribute

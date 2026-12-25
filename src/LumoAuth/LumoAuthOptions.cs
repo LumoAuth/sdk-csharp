@@ -24,6 +24,8 @@ public sealed class LumoAuthOptions
     public const string EnvOrgId = "LUMOAUTH_ORG_ID";
     public const string EnvApiKey = "LUMOAUTH_API_KEY";
     public const string EnvCustomDomain = "LUMOAUTH_CUSTOM_DOMAIN";
+    public const string EnvClientId = LumoAuthEnvironment.ClientId;
+    public const string EnvClientSecret = LumoAuthEnvironment.ClientSecret;
 
     /// <summary>The LumoAuth instance URL (US: https://app.lumoauth.dev, EU: https://eu.app.lumoauth.dev). Defaults to <c>$LUMOAUTH_URL</c>, then <see cref="DefaultBaseUrl"/>.</summary>
     public string? BaseUrl { get; set; }
@@ -49,13 +51,14 @@ public sealed class LumoAuthOptions
     public TokenProvider? TokenProvider { get; set; }
 
     /// <summary>
-    /// The client ID of a confidential application of the organization. The Personal Agent Protocol
-    /// calls (<c>lumo.Poppy</c>) authenticate with it and <see cref="ClientSecret"/> over HTTP Basic;
-    /// the application's allowed scopes must include <c>poppy:verify</c>. No other call uses it.
+    /// The client ID of a confidential application of the organization. Defaults to <c>$LUMOAUTH_CLIENT_ID</c>. Three
+    /// kinds of call authenticate with it and <see cref="ClientSecret"/>: the Personal Agent Protocol calls
+    /// (<c>lumo.Poppy</c>, over HTTP Basic; the application's allowed scopes must include <c>poppy:verify</c>), the
+    /// transaction token request and the identity assertion calls of <c>lumo.Auth</c>. No other call uses it.
     /// </summary>
     public string? ClientId { get; set; }
 
-    /// <summary>The client secret that belongs to <see cref="ClientId"/>.</summary>
+    /// <summary>The client secret that belongs to <see cref="ClientId"/>. Defaults to <c>$LUMOAUTH_CLIENT_SECRET</c>.</summary>
     public string? ClientSecret { get; set; }
 
     /// <summary>The per-request timeout. Default: 30 seconds.</summary>
@@ -72,6 +75,13 @@ public sealed class LumoAuthOptions
 
     /// <summary>Replaces the default <c>lumoauth-dotnet/&lt;version&gt;</c> user agent.</summary>
     public string? UserAgent { get; set; }
+
+    /// <summary>
+    /// Your source of the W3C <c>traceparent</c> header. The SDK calls it for each request and sends a valid answer;
+    /// null or an invalid answer means the SDK continues <see cref="System.Diagnostics.Activity.Current"/> or starts a
+    /// trace. Not needed in an application that uses <c>Activity</c> or OpenTelemetry. See <see cref="TraceContext"/>.
+    /// </summary>
+    public Func<string?>? TraceparentProvider { get; set; }
 
     /// <summary>
     /// Allows building without a credential, for callers that only use unauthenticated endpoints
@@ -92,6 +102,12 @@ public sealed class LumoAuthOptions
     /// <summary>The <c>token_type</c> of the current bearer token, for <see cref="Dpop"/> (null: DPoP-bound). Set by <see cref="LumoAgent"/>.</summary>
     internal Func<string?>? BearerTokenType { get; set; }
 
+    /// <summary>
+    /// The key of an API-key agent (<c>agk_…</c>). Set by <see cref="LumoAgent"/>. The transport sends it as
+    /// <c>Authorization: Bearer</c> to LumoAuth's own origin and gives it to no caller.
+    /// </summary>
+    internal string? AgentApiKey { get; set; }
+
     /// <summary>A copy of these options; the client keeps one so later edits to the original do not leak in.</summary>
     public LumoAuthOptions Clone()
     {
@@ -110,9 +126,11 @@ public sealed class LumoAuthOptions
             SkipCertValidation = SkipCertValidation,
             DefaultHeaders = new Dictionary<string, string>(DefaultHeaders, StringComparer.OrdinalIgnoreCase),
             UserAgent = UserAgent,
+            TraceparentProvider = TraceparentProvider,
             CredentialOptional = CredentialOptional,
             Dpop = Dpop,
             BearerTokenType = BearerTokenType,
+            AgentApiKey = AgentApiKey,
         };
     }
 
@@ -129,7 +147,8 @@ public sealed class LumoAuthOptions
         return null;
     }
 
-    internal static string? Env(string name) => FirstNonBlank(Environment.GetEnvironmentVariable(name));
+    /// <summary>An environment value by its standard name; a name of an earlier release is read when the standard name is unset or empty.</summary>
+    internal static string? Env(string name) => LumoAuthEnvironment.Get(name);
 
     /// <summary>The options with environment fallbacks applied, as a transport config.</summary>
     internal Internal.HttpTransport.Config ToTransportConfig()
@@ -149,6 +168,8 @@ public sealed class LumoAuthOptions
             CustomDomain = FirstNonBlank(CustomDomain, Env(EnvCustomDomain)),
             Dpop = Dpop,
             BearerTokenType = BearerTokenType,
+            TraceparentProvider = TraceparentProvider,
+            AgentApiKey = AgentApiKey,
         };
     }
 }

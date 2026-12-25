@@ -18,7 +18,7 @@
 
 - **Authorization checks.** Role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC) decisions.
 - **Sign-in.** OAuth 2.1 and OpenID Connect for web apps, APIs and desktop apps.
-- **AI agents.** Agent identities with capabilities and budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens, MCP tool checks and AAuth request signing. Your own API can also verify the requests that personal agents send it.
+- **AI agents.** Agent identities by enrollment, with capabilities and budgets, human approvals, Just-in-Time (JIT) permissions, delegation, MCP tokens, MCP tool checks, receipts for tool calls and AAuth request signing. Your own API can also verify the requests that personal agents send it.
 
 Every call is `async` and accepts a `CancellationToken`. Requests and responses are records, JSON goes through `System.Text.Json`, and every failure is an exception that you can catch by type. The `LumoAuth.AspNetCore` package adds dependency injection, authentication schemes, authorization attributes and a health check.
 
@@ -45,12 +45,15 @@ Every call is `async` and accepts a `CancellationToken`. Requests and responses 
   - [Build an AI agent](#build-an-ai-agent)
   - [Use outside APIs through the token vault](#use-outside-apis-through-the-token-vault)
   - [Ask a human for approval](#ask-a-human-for-approval)
+  - [Ask a user for authorization (agent CIBA)](#ask-a-user-for-authorization-agent-ciba)
   - [Request Just-in-Time permissions](#request-just-in-time-permissions)
   - [Act on behalf of a user](#act-on-behalf-of-a-user)
   - [Get tokens for MCP servers](#get-tokens-for-mcp-servers)
   - [Call MCP servers with the official MCP SDK](#call-mcp-servers-with-the-official-mcp-sdk)
   - [Authorize MCP tool calls](#authorize-mcp-tool-calls)
   - [Get tokens from another authorization server (Workload Authorization Grant)](#get-tokens-from-another-authorization-server-workload-authorization-grant)
+  - [Carry the user and the purpose through a call chain (transaction tokens)](#carry-the-user-and-the-purpose-through-a-call-chain-transaction-tokens)
+  - [Get access to another application without a second consent (identity assertions)](#get-access-to-another-application-without-a-second-consent-identity-assertions)
   - [Verify requests from personal agents](#verify-requests-from-personal-agents)
   - [Give an agent a signing key (AAuth)](#give-an-agent-a-signing-key-aauth)
   - [Verify access tokens on your API](#verify-access-tokens-on-your-api)
@@ -117,17 +120,17 @@ To ask about a different user, pass `CheckOptions.ForUser(userId)`. The API key 
 
 ### Run an agent that asks before it acts
 
+The agent gets its identity by enrollment: no secret goes into a configuration file. The first run prints a link, a code and a key fingerprint. A signed-in person opens the link, checks that the page shows the same fingerprint, and approves. Every later run loads the stored identity and asks nobody.
+
 ```bash
 export LUMOAUTH_ORG_ID=acme-corp
-export AGENT_CLIENT_ID=...
-export AGENT_CLIENT_SECRET=...
 ```
 
 ```csharp
 using LumoAuth;
 using LumoAuth.Models;
 
-using var agent = LumoAgent.FromEnvironment();
+using var agent = await LumoAgent.EnrollAsync(new EnrollOptions { Capabilities = ["email:send"] });
 
 await agent.RequireCapabilityAsync("email:send");         // throws if the agent was never granted it
 await agent.CheckBudgetAsync();                            // throws when today's budget is spent
@@ -143,9 +146,9 @@ ApprovalResult ok = await agent.Approvals.RequireAsync(new ApprovalRequest
     Reason = "Wire $4,500 to vendor INV-7741",
     OnBehalfOf = "ada@acme.com",
     Impact = ApprovalImpact.High,
-});                                                        // waits until Ada approves or denies
+});                                                        // returns only after Ada approved; throws otherwise
 
-await SendWireAsync(ok.Token);
+await SendWireAsync(ok.Token);                             // runs only after the approval
 ```
 
 ### Protect an ASP.NET Core API
@@ -155,10 +158,13 @@ await SendWireAsync(ok.Token);
 {
   "LumoAuth": {
     "OrgId": "acme-corp",
-    "ApiKey": "lmk_..."
+    "ApiKey": "lmk_...",
+    "Audience": "https://api.example.com"
   }
 }
 ```
+
+`Audience` is the Resource URI of your API: the value that a client sends as `resource` when it asks LumoAuth for a token. The bearer scheme accepts only tokens for this audience.
 
 ```csharp
 // Program.cs
@@ -167,7 +173,7 @@ using LumoAuth.AspNetCore.Authentication;
 using LumoAuth.AspNetCore.Authorization;
 
 builder.Services.AddLumoAuth(builder.Configuration);
-builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();
+builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();   // reads LumoAuth:Audience
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
@@ -298,6 +304,7 @@ using var lumo = new LumoAuthClient(new LumoAuthOptions
 | `HttpClient` | Your own `HttpClient`, for proxies, custom TLS, resilience handlers or instrumentation. The SDK never disposes it. | an internal client with pooled connections |
 | `DefaultHeaders` | Headers that are added to every request, such as a trace header. | none |
 | `UserAgent` | Replaces the default `lumoauth-dotnet/<version>` user agent. | |
+| `TraceparentProvider` | Your source of the W3C `traceparent` header, asked for each request. See [Put LumoAuth's decisions on your traces](#put-lumoauths-decisions-on-your-traces). | `Activity.Current`, then a new trace |
 | `SkipCertValidation` | Trusts any TLS certificate. Use it for local development only. | `false` |
 | `CredentialOptional` | Lets you build a client without a credential, when you only call endpoints that need none. | `false` |
 | `Dpop` | A DPoP signer (`DpopProofSigner.Generate()`). The token of `AccessToken` or `TokenProvider` then travels as `Authorization: DPoP` with a proof, and the token calls of `lumo.Auth` bind the tokens that they get to the key. See [Bind the agent's tokens to a key](#bind-the-agents-tokens-to-a-key-dpop). | none |
@@ -310,16 +317,18 @@ A `LumoAuthClient` is immutable and safe to share between threads. Build one for
 
 | Option | What it does | Default |
 |---|---|---|
-| `ClientId` | The agent ID. Required. | `AGENT_CLIENT_ID` |
-| `ClientSecret` | The agent's client secret. Set it or a private key, not both. | `AGENT_CLIENT_SECRET` |
-| `PrivateKey`, `KeyId` | For an agent with the **Private key JWT** identity type: the PEM private key and the `kid` of its registered public key. The agent then signs a client assertion for each token request. | `AGENT_PRIVATE_KEY`, `AGENT_KEY_ID` |
+| `ClientId` | The agent ID. Required with a client secret or a private key. An enrolled agent takes it from the stored enrollment. | `LUMOAUTH_AGENT_CLIENT_ID` |
+| `ClientSecret` | The agent's client secret. An agent has one credential method: a secret, a private key or an API key. | `LUMOAUTH_AGENT_CLIENT_SECRET` |
+| `PrivateKey`, `KeyId` | For an agent with the **Private key JWT** identity type: the PEM private key and the `kid` of its registered public key. The agent then signs a client assertion for each token request. | `LUMOAUTH_AGENT_PRIVATE_KEY`, `LUMOAUTH_AGENT_KEY_ID` |
+| `ApiKey` | For an agent with the **API key** identity type: its key (`agk_…`). The key is the credential, and the agent requests no token. | `LUMOAUTH_AGENT_API_KEY` |
+| `Profile`, `Home` | Which stored enrollment the agent loads when it has no other credential, and the directory of the files. See [Enroll the agent](#enroll-the-agent). | `LUMOAUTH_AGENT_PROFILE` then `default`; `LUMOAUTH_HOME` then `~/.lumoauth` |
 | `ClientAssertionSigner` | A signer instead of `PrivateKey`, for a key from a store. | none |
 | `Issuer` | The audience of the client assertions. | the organization's issuer |
 | `Dpop` | A DPoP signer: the agent's token, its MCP tokens and every request are bound to the key. | none |
 | `OrgId`, `BaseUrl`, `CustomDomain` | The same as for `LumoAuthClient`. | `LUMOAUTH_ORG_ID`, `LUMOAUTH_URL`, `LUMOAUTH_CUSTOM_DOMAIN` |
 | `Scopes` | The scopes to request in the client-credentials grant. Leave it empty to get the agent's registered defaults. | empty |
 | `RedirectUri` | The callback URL that `DelegationChain` uses for user consent. | none |
-| `Timeout`, `HttpClient`, `SkipCertValidation`, `UserAgent` | The same as for `LumoAuthClient`. | |
+| `Timeout`, `HttpClient`, `SkipCertValidation`, `UserAgent`, `TraceparentProvider` | The same as for `LumoAuthClient`. | |
 
 ### Environment variables
 
@@ -329,14 +338,24 @@ A `LumoAuthClient` is immutable and safe to share between threads. Build one for
 | `LUMOAUTH_ORG_ID` | `LumoAuth:OrgId` | Organization slug | required for calls under `/orgs/{orgId}`, unless a custom domain is set |
 | `LUMOAUTH_CUSTOM_DOMAIN` | `LumoAuth:CustomDomain` | The organization's custom domain. It wins over `LUMOAUTH_URL`. | none |
 | `LUMOAUTH_API_KEY` | `LumoAuth:ApiKey` | Organization API key | none |
-| `AGENT_CLIENT_ID` | `LumoAuth:Agent:ClientId` | Agent OAuth client ID | required for `LumoAgent` |
-| `AGENT_CLIENT_SECRET` | `LumoAuth:Agent:ClientSecret` | Agent OAuth client secret | required for `LumoAgent`, unless it has a private key |
-| `AGENT_PRIVATE_KEY` | `LumoAuth:Agent:PrivateKey` | The PEM private key of a private key JWT agent. When it is set, `AGENT_CLIENT_SECRET` is not read. | none |
-| `AGENT_KEY_ID` | `LumoAuth:Agent:KeyId` | The `kid` of that key | none |
+| `LUMOAUTH_CLIENT_ID` | `LumoAuth:ClientId` | Client ID of a confidential application: for `lumo.Poppy`, transaction tokens, identity assertions, and web sign-in when `LumoAuth:Login:ClientId` is not set | none |
+| `LUMOAUTH_CLIENT_SECRET` | `LumoAuth:ClientSecret` | Client secret of that application | none |
+| `LUMOAUTH_AUDIENCE` | `LumoAuth:Audience` | The Resource URI of an API that verifies access tokens with `AddLumoAuthBearer` | required for `AddLumoAuthBearer` |
+| `LUMOAUTH_AGENT_CLIENT_ID` | `LumoAuth:Agent:ClientId` | The agent's client ID. For a registered agent this is the agent ID. | from the stored enrollment |
+| `LUMOAUTH_AGENT_CLIENT_SECRET` | `LumoAuth:Agent:ClientSecret` | The agent's client secret. An enrolled agent has none. | none |
+| `LUMOAUTH_AGENT_PRIVATE_KEY` | `LumoAuth:Agent:PrivateKey` | The PEM private key of a private key JWT agent. When it is set, `LUMOAUTH_AGENT_CLIENT_SECRET` is not read. | none |
+| `LUMOAUTH_AGENT_KEY_ID` | `LumoAuth:Agent:KeyId` | The `kid` of that key | none |
+| `LUMOAUTH_AGENT_API_KEY` | `LumoAuth:Agent:ApiKey` | The key (`agk_…`) of an agent with the API key identity type | none |
+| `LUMOAUTH_AGENT_PROFILE` | `LumoAuth:Agent:Profile` | The name of the stored enrollment that the agent loads | `default` |
+| `LUMOAUTH_HOME` | `LumoAuth:Agent:Home` | The directory of LumoAuth's files on this machine, such as stored enrollments | `~/.lumoauth` |
+| `LUMOAUTH_REPORT_USAGE` | `LumoAuth:Agent:ReportUsage` | `1` or `true` switches usage tracking of the agent on | off |
+| `LUMOAUTH_AGENT_ID` | none | The agent ID for `WorkloadAttestationRequest.ForConfiguredAgent` | none |
 
-Every LumoAuth SDK reads the same variables, so one `.env` file can serve services that are written in different languages.
+Every LumoAuth SDK reads the same variables, so one `.env` file can serve services that are written in different languages. An option that you set in code always wins over the environment.
 
-`ClientId`, `ClientSecret` and the public origin for personal agents have no `LUMOAUTH_*` variable. Set them in code, or in ASP.NET Core configuration under `LumoAuth:ClientId`, `LumoAuth:ClientSecret` and `LumoAuth:Poppy:PublicOrigin`.
+In ASP.NET Core, each value can be set in two forms. The first form is a member of the `LumoAuth` section: `"LumoAuth": { "OrgId": "acme-corp" }` in `appsettings.json`, or the environment variable `LumoAuth__OrgId`. The second form is the standard name: the environment variable `LUMOAUTH_ORG_ID`, or a key of that name in any configuration source, such as user secrets. The section wins when both are set.
+
+The public origin for personal agents has no `LUMOAUTH_*` variable. Set it in code, or in ASP.NET Core configuration under `LumoAuth:Poppy:PublicOrigin`.
 
 ## Guides
 
@@ -367,7 +386,7 @@ Leave out `CheckOptions` to ask about the caller, which is the key owner or the 
 - `CheckOptions.ForUser(userId)` names a user. The value is the user's LumoAuth ID: the UUID that is the `sub` of the user's tokens. An email address or your application's own user ID does not work.
 - `CheckOptions.ForAgent(agentId)` names an agent by its `agt_…` ID.
 
-The SDK sends the choice as `"subject": {"type": "user", "id": "…"}`. A check about another subject needs the `authz:check` scope (an API key can hold it) or the `authz.check` permission. Without either one, the server answers 403 with the code `INSUFFICIENT_PERMISSIONS`. An ID that the organization does not have gets a 404 with the code `SUBJECT_NOT_FOUND`. Each answer carries `SubjectType` and `SubjectId`, so you can confirm which subject was checked.
+The SDK sends the choice as `"subject": {"type": "user", "id": "…"}`. A check about another subject needs the `authz:check` scope (an API key can hold it). Without either one, the server answers 403 with the code `INSUFFICIENT_PERMISSIONS`. An ID that the organization does not have gets a 404 with the code `SUBJECT_NOT_FOUND`. Each answer carries `SubjectType` and `SubjectId`, so you can confirm which subject was checked.
 
 `CheckOptions.WithContext(new { ... })` sends extra context that policies can read.
 
@@ -594,7 +613,7 @@ Every call that starts a user authorization takes the same list:
 | `CreateRequestObject(request, …)` | a JSON array claim in the signed request object |
 | `DeviceAuthorizationRequest.AuthorizationDetails` | a form parameter, as JSON text |
 | `AuthorizationCodeFlow.AuthorizationDetails` (every login), or `StartAsync(returnTo, details)` (one login) | the authorization request, pushed or not |
-| ASP.NET Core: `LoginOptions.AuthorizationDetails` (every sign-in), or `properties.SetAuthorizationDetails(details)` on the challenge (one sign-in) | the authorization request, pushed or not |
+| ASP.NET Core: `LumoAuthLoginOptions.AuthorizationDetails` (every sign-in), or `properties.SetAuthorizationDetails(details)` on the challenge (one sign-in) | the authorization request, pushed or not |
 
 An application's CIBA request (`BackchannelAuthorizeAsync`) does not take the list: LumoAuth would ignore it there, so the SDK refuses `authorization_details` in its `Extra` parameters. To ask a person to approve one action of an agent, use [an approval request](#ask-a-human-for-approval).
 
@@ -736,18 +755,18 @@ builder.Services.AddLumoAuth(builder.Configuration);
 
 The extension methods are in four namespaces. `AddLumoAuth` and `LumoAuthDefaults` are in `LumoAuth.AspNetCore`. The authentication methods are in `LumoAuth.AspNetCore.Authentication`, and the authorization attributes and `ILumoAuthorization` are in `LumoAuth.AspNetCore.Authorization`. The helpers for personal agents are in `LumoAuth.AspNetCore.Poppy`.
 
-`BaseUrl`, `OrgId`, `ApiKey` and the agent credentials fall back to the matching environment variable. You can also configure in code: `AddLumoAuth(o => { ... }).AddAgent(o => { ... })`.
+Every value that the section leaves unset comes from its standard name, such as `LUMOAUTH_ORG_ID`. The integration reads that name in the application's configuration first and in the environment second. See [Environment variables](#environment-variables). You can also configure in code: `AddLumoAuth(o => { ... }).AddAgent(o => { ... })`.
 
-`ClientId`, `ClientSecret` and the `Poppy` section are only for routes that personal agents call. See [Verify requests from personal agents](#verify-requests-from-personal-agents).
+`ClientId` and `ClientSecret` name a confidential application. The routes that personal agents call use them, and so do the transaction token and identity assertion calls. The `Poppy` section is only for the routes that personal agents call. See [Verify requests from personal agents](#verify-requests-from-personal-agents).
 
 | What you get | Registered by | When |
 |---|---|---|
 | `LumoAuthClient` singleton | `AddLumoAuth` | always |
-| `LumoAgent` singleton | `AddLumoAuth` or `.AddAgent()` | when `LumoAuth:Agent` exists or `AGENT_CLIENT_ID` is set |
+| `LumoAgent` singleton | `AddLumoAuth` or `.AddAgent()` | when `LumoAuth:Agent` exists, or when `LUMOAUTH_AGENT_CLIENT_ID`, `LUMOAUTH_AGENT_CLIENT_SECRET`, `LUMOAUTH_AGENT_PRIVATE_KEY` or `LUMOAUTH_AGENT_API_KEY` is set. An enrolled agent needs `.AddAgent()`. |
 | `AAuthClient` singleton | `AddLumoAuth` or `.AddAAuthClient()` | when `LumoAuth:AAuth` exists |
 | `ILumoAuthorization` (scoped) | `AddLumoAuth` | always |
 | `[RequirePermission]`, `[RequireRelation]`, `[RequireAbac]` and the matching endpoint methods | `AddLumoAuth` | always |
-| Bearer tokens turned into a `ClaimsPrincipal` | `AddAuthentication().AddLumoAuthBearer()` | when you add it |
+| Access tokens for your API verified and turned into a `ClaimsPrincipal` | `AddAuthentication().AddLumoAuthBearer()` with an audience | when you add it |
 | OpenID Connect sign-in with a cookie session | `AddLumoAuthWebAppAuthentication()` | when you add it and set `LumoAuth:Login:ClientId` |
 | A `lumoauth` health check entry | `AddHealthChecks().AddLumoAuth()` | when you add it |
 | `[RequirePoppySession]` and `.RequirePoppySession()` for routes that personal agents call | `app.UsePoppySessions()` | when you add it and set `LumoAuth:Poppy:PublicOrigin` |
@@ -757,11 +776,58 @@ The SDK sends its requests through the named `HttpClient` called `LumoAuth`. To 
 #### Protect an API with bearer tokens
 
 ```csharp
-builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme).AddLumoAuthBearer();
+builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme)
+    .AddLumoAuthBearer(o => o.Audience = "https://api.example.com");
 builder.Services.AddAuthorization();
 ```
 
-For each request with `Authorization: Bearer …`, the handler calls LumoAuth's UserInfo endpoint and builds a principal from the answer. The principal's name is the `sub` claim. Each agent capability becomes a `capability` claim, and every other UserInfo claim keeps its own name.
+The handler verifies each access token in your application, with the organization's public keys. It makes no request to LumoAuth for a token: it reads the keys once and keeps them for an hour. A token is accepted when all of these hold:
+
+- It is a signed JWT with the type `at+jwt` (or its long name `application/at+jwt`) and an asymmetric algorithm, and the signature fits one of the organization's keys.
+- Its issuer is your organization, and it has not expired.
+- Its `aud` contains your audience. A token for another API of your organization is refused, and so is a token for LumoAuth's own API.
+- It is not a test token from the portal.
+- When the token is DPoP-bound (`cnf.jkt`), the request uses `Authorization: DPoP` and carries a proof for this request: the same key, the method, the address, an `iat` within 60 seconds, the hash of the token and a `jti` of 16 to 512 characters that was not used before.
+
+**The audience is required when you call `AddLumoAuthBearer`.** Set it in one of three places. The first one that has a value is used:
+
+1. `AddLumoAuthBearer(o => o.Audience = "https://api.example.com")`
+2. The configuration key `LumoAuth:Audience`
+3. The environment variable `LUMOAUTH_AUDIENCE`
+
+The audience is the Resource URI of your API. A client names it as `resource` when it asks LumoAuth for a token, and LumoAuth puts it into the token's `aud`. For a registered MCP server it is the server's Resource URI. An application that adds the bearer scheme without an audience does not start: it throws `LumoAuthConfigException`, and the message names the three places. There is no default audience, and the check cannot be switched off. An application that only signs users in with OpenID Connect and does not call `AddLumoAuthBearer` needs no audience.
+
+The principal comes from the verified claims of the token. Its name is the `sub` claim. Each scope becomes a `scope` claim, each agent capability a `capability` claim, and an agent's ID the `agent_id` claim. `client_id` keeps its name. The actor chain (`act`) and `authorization_details` are JSON claims. Every other claim of the token keeps its own name.
+
+```csharp
+app.MapGet("/orders", (ClaimsPrincipal user) => user.HasScope("orders:read") ? Results.Ok() : Results.Forbid())
+   .RequireAuthorization();
+app.MapPost("/orders", () => Results.Ok())
+   .RequireAuthorization(p => p.RequireClaim(LumoAuthDefaults.ScopeClaimType, "orders:write"));
+```
+
+| Option | Meaning |
+|---|---|
+| `Audience` | The Resource URI of this API. Required. |
+| `RequiredScopes` | Scopes that every request must carry, compared exactly. A token without one of them gets 403. |
+| `RequireDpop` | Refuses every token that is not DPoP-bound. |
+| `PublicOrigin` | The public origin of this API, such as `https://api.example.com`, for the address check of a DPoP proof. Set it behind a proxy that changes the scheme or the host. The default is the scheme and host of the request. |
+| `DpopReplayCache` | Where the `jti` values of DPoP proofs are remembered. The default is a bounded cache in the memory of the process. Share one when several instances serve the API. A proof is refused when the cache cannot record it. |
+| `DpopProofMaxAge` | How old a DPoP proof may be. The default is 60 seconds, and the highest value is 300 seconds. A higher value stops the application at start-up. |
+| `ResourceMetadataUrl` | The address of this API's protected resource metadata (RFC 9728). When it is set, every 401 carries `resource_metadata="…"` in `WWW-Authenticate`. |
+| `SaveToken` | Keeps the verified token for calls that your API makes as the caller (`HttpContext.GetTokenAsync("access_token")`). On by default. |
+| `UserInfoClaims` | Adds the claims of LumoAuth's UserInfo endpoint to the principal. Off by default. See below. |
+
+The answers to a refused request say as little as possible:
+
+- **401** with `WWW-Authenticate: Bearer realm="LumoAuth", error="invalid_token"` for every token that fails a check. The scheme in the header is `DPoP` for a bound token. The answer never says which check failed, and it never contains the token. The log has the reason code, such as `TOKEN_WRONG_AUDIENCE`.
+- **403** with `error="insufficient_scope"` and the scope list, when the token lacks one of `RequiredScopes`.
+- **503** with the body `{"error":"temporarily_unavailable"}` when the organization's keys cannot be read. No token is accepted meanwhile.
+- **401** with `WWW-Authenticate: Bearer realm="LumoAuth"` for a request without a token on a route that requires one.
+
+An opaque token is refused, because it cannot be verified locally.
+
+`UserInfoClaims = true` asks LumoAuth's UserInfo endpoint about a token after it passed every check above, and adds what the token did not carry: the email address, the name and the roles. UserInfo never decides whether a token is valid for your API. When UserInfo names another subject or refuses the token, the request gets 401. LumoAuth answers UserInfo only for a token that its own API accepts. A token whose audience is a URL outside LumoAuth is not such a token, and neither is a DPoP-bound token, so the option adds nothing for them. Prefer claims in the token: turn on the JWT claims that you need in the application's token settings.
 
 Roles become `roles` claims. LumoAuth sends them only to an application that turns on **User roles** in its JWT claims (**Applications → your application → Security → Token settings → JWT claims**), and it names each role by an identifier, such as `ROLE_TENANT_ROLE_ACCOUNT-MANAGER` for the role `account-manager`. A role of the organization gives two claims: that identifier, and the role's slug in lower case. So `Roles = "account-manager"` matches. `ROLE_USER` (every signed-in user) and `ROLE_TENANT_ADMIN` (a user who can open the organization portal) keep their names. The OpenID Connect sign-in maps roles the same way. `LumoAuthRoles.ClaimValues(...)` does the same for your own code.
 
@@ -780,7 +846,7 @@ app.MapGet("/api/me", (ClaimsPrincipal user) => new
 }).RequireAuthorization();
 ```
 
-`AddLumoAuthBearer(o => o.PermissionsAsClaims = true)` also adds a `permission` claim for each granted permission. It makes one extra request per token, and the token needs the `authz:read` scope. A rejected token gives 401. If LumoAuth cannot be reached, no token is accepted: a protected endpoint answers 503, and the handler logs the cause as a warning.
+`AddLumoAuthBearer(o => o.PermissionsAsClaims = true)` also adds a `permission` claim for each granted permission. It makes one extra request per token, after the token passed the local checks, and the token needs the `authz:read` scope. Like `UserInfoClaims`, it works only for a token that LumoAuth's own API accepts. If that request fails because LumoAuth cannot be reached, the endpoint answers 503.
 
 #### Sign users in with OpenID Connect
 
@@ -821,7 +887,7 @@ If your app already calls `AddAuthentication` and registers a cookie scheme, use
 For an application with **Require PAR** on, or for FAPI, set `UsePushedAuthorization` (`LumoAuth:Login:UsePushedAuthorization`). Every sign-in is then pushed to LumoAuth first, and the browser carries only `client_id` and a `request_uri`:
 
 - With the OpenID Connect handler of ASP.NET Core 9 and newer (the app references `Microsoft.AspNetCore.Authentication.OpenIdConnect` 9 or newer), the option sets the handler's own `PushedAuthorizationBehavior` to `Require`, and the handler pushes. Note that this handler pushes by default (`UseIfAvailable`) whenever the discovery document names a PAR endpoint, which LumoAuth's does. Set `PushedAuthorizationBehavior.Disable` in the `configure` callback to turn that off.
-- With the ASP.NET Core 8 handler, which has no such switch, the integration pushes the request itself, in the handler's redirect event. It sends the client secret in the body, or the client ID alone for a public client. The integration's state format keeps the sign-in data under a key that only the pushed request carries, so the redirect (or, with `AuthenticationMethod = FormPost`, the form post) carries nothing but `client_id` and `request_uri`. When LumoAuth refuses the push, the sign-in does not start and the browser gets 502; the log says why. This path needs the integration's `StateDataFormat`.
+- With the ASP.NET Core 8 handler, which has no such switch, the integration pushes the request itself, in the handler's redirect event. It sends the client secret in the body, or the client ID alone for a public client. The integration's state format keeps the sign-in data under a key that only the pushed request carries, so the redirect (or, with `AuthenticationMethod = FormPost`, the form post) carries nothing but `client_id` and `request_uri`. When LumoAuth refuses the push, the sign-in does not start and the browser gets 502. When LumoAuth cannot answer, the browser gets 503. The log says why. This path needs the integration's `StateDataFormat`.
 
 With pushed requests, the handler's `x-client-SKU` and `x-client-ver` parameters are turned off (`DisableTelemetry`): LumoAuth accepts nothing but `client_id` and `request_uri` at the authorization endpoint from a client whose parameters are pushed.
 
@@ -887,14 +953,39 @@ builder.Services.AddAuthorization(o =>
     o.AddLumoAuthPermissionPolicy("CanPublish", RequirementMode.Any, "document.publish", "document.admin"));
 ```
 
-Which credential runs the check depends on the authentication scheme:
+Which credential runs the check depends on how the request signed in:
 
-- **The scheme saved the caller's access token.** Both LumoAuth schemes do this. The check runs with that token, so it asks about the caller.
-- **No token was saved.** The check runs with the configured API key and names the signed-in user as the subject. That subject is the principal's `sub` claim, which is the user's LumoAuth ID for a LumoAuth sign-in. A principal whose `sub` is `agent_<id>` is checked as that agent. The API key then needs the `authz:check` scope.
+- **A browser session of the OpenID Connect sign-in.** The check runs with the access token that the sign-in saved, so it asks about the caller.
+- **A bearer token for your API alone.** This is the usual case for an API: the token's audience is your Resource URI. LumoAuth's own API does not accept such a token, and your API must not send a caller's token to another service. The check runs with the configured API key and names the token's subject. A subject of the form `agent_<id>` is checked as that agent. The API key needs the `authz:check` scope.
+- **A bearer token that LumoAuth's own API accepts too.** That is a token whose `aud` also holds the organization's issuer or a value that is not a URL, and that is not DPoP-bound. The check runs with that token.
+- **Another scheme that saved no token.** The check runs with the API key and names the principal's `sub` claim, as for a bearer token. The API key needs the `authz:check` scope here too.
 
-ABAC checks (`[RequireAbac]` and `AbacAsync`) are different, because the ABAC routes do not accept API keys. They always run with the user's own access token, and that token needs the `abac:read` scope. The SDK takes the token of the authentication scheme that signed the request in. In a web app, that is the token that OpenID Connect saved at sign-in, so keep `SaveTokens` on (the default). In an API, it is the token that the bearer scheme verified. A token in the `Authorization` header that no scheme verified is never used, so a scheme of your own must save its token (`properties.StoreTokens`, with the name `access_token`). Without a token, the check is denied and a warning is logged. The SDK never sends the API key to the ABAC routes.
+ABAC checks (`[RequireAbac]` and `AbacAsync`) are different, because the ABAC routes do not accept API keys. They always run with the user's own access token, and that token needs the `abac:read` scope. The SDK takes the token of the authentication scheme that signed the request in. In a web app, that is the token that OpenID Connect saved at sign-in, so keep `SaveTokens` on (the default). In an API, it is the token that the bearer scheme verified, when LumoAuth's own API accepts that token. For a bearer token for your API alone, an ABAC check is denied and a warning is logged: check a permission or a relationship for such a caller, or read the token's scopes. A token in the `Authorization` header that no scheme verified is never used, so a scheme of your own must save its token (`properties.StoreTokens`, with the name `access_token`). Without a token, the check is denied and a warning is logged. The SDK never sends the API key to the ABAC routes.
 
-A missing permission gives 403, and a request without a signed-in principal gives 401. If LumoAuth cannot be reached, the request is denied with 403 and a warning is logged. It never fails with a 500.
+A missing permission gives 403, and a request without a signed-in principal gives 401.
+
+Sometimes LumoAuth gives no decision. The request never passes then, and the caller does not get a 403, because the caller did nothing wrong:
+
+| What happened | Answer to the caller |
+|---|---|
+| LumoAuth could not answer: no connection, a timeout, a status 5xx or 429 | **503** with the body `{"error":"temporarily_unavailable"}`. A `Retry-After` of LumoAuth with a whole number of seconds is copied. |
+| LumoAuth refused the API key or the request (401, 403 or another 4xx), or its answer could not be read | **502** with the body `{"error":"server_error"}` |
+| The check ran with the caller's own token, and LumoAuth no longer accepts that token (401) | The usual challenge: **401** with `WWW-Authenticate` for a bearer token, the sign-in for a browser session |
+| The check ran with the caller's own token, and the token may not ask (403) | **403** |
+| LumoAuth does not know the subject (404) | **403** |
+| The token of a browser session could not be renewed | **503** for an outage. The sign-in again when LumoAuth refused the refresh token: that session has ended. |
+
+Both answers carry `Cache-Control: no-store`. They hold nothing of LumoAuth's answer. The reason is written to the application's log once, at warning level, without a credential. A configuration error of the SDK throws `LumoAuthConfigException`, and ASP.NET Core answers 500.
+
+`AddLumoAuth` registers `LumoAuthAuthorizationResultHandler` for this. It wraps the `IAuthorizationMiddlewareResultHandler` that you registered before `AddLumoAuth`, or ASP.NET Core's own, and it passes every other result on. It writes the answer itself, so it works with the cookie scheme too. If you register a result handler after `AddLumoAuth`, yours replaces it. Read the record there, or an outage gets the 403 of a denial:
+
+```csharp
+if (authorizeResult.Forbidden && LumoAuthCheckFailure.Get(context) is { StatusCode: not 401 } failure)
+{
+    await failure.WriteAsync(context);   // 503 or 502
+    return;
+}
+```
 
 For decisions inside a handler, inject `ILumoAuthorization`:
 
@@ -903,7 +994,7 @@ app.MapDelete("/documents/{id}", async (string id, ILumoAuthorization authz) =>
     await authz.IsOwnerAsync($"document:{id}") ? Results.NoContent() : Results.Forbid());
 ```
 
-It offers `CanAsync`, `CanAllAsync`, `CanAnyAsync`, `HasRelationAsync`, `IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync` and `AbacAsync`. `GetPrincipalAsync` returns the resolved name, a `LumoAuthClient` for the check and the user's access token (`UserAccessToken`) when the request has one. The same credential rules apply as for the attributes, so `AbacAsync` returns false when the request has no user token.
+It offers `CanAsync`, `CanAllAsync`, `CanAnyAsync`, `HasRelationAsync`, `IsViewerAsync`, `IsEditorAsync`, `IsOwnerAsync` and `AbacAsync`. `GetPrincipalAsync` returns the resolved name, a `LumoAuthClient` for the check and the user's access token (`UserAccessToken`) when the request has one. The same credential rules apply as for the attributes, so `AbacAsync` returns false when the request has no user token. These methods throw when LumoAuth gives no decision, and they never answer yes for an error. ASP.NET Core answers 500 for an exception that you do not catch, so catch `LumoAuthException` where you want another answer.
 
 #### Add a health check
 
@@ -918,14 +1009,94 @@ The `lumoauth` entry requests your organization's OpenID configuration document.
 
 An agent signs in with OAuth client credentials. `LumoAgent` fetches the token on first use and refreshes it one minute before it expires. Concurrent callers share a single refresh.
 
+#### Enroll the agent
+
+Enrollment gives an agent its identity without a secret that you copy. The machine creates a key pair and sends the public key. A person approves on a portal page. The private key never leaves the machine.
+
+```csharp
+using var agent = await LumoAgent.EnrollAsync(new EnrollOptions
+{
+    OrgId = "acme-corp",
+    Capabilities =
+    [
+        "documents:read",
+        new EnrollmentCapability("invoices:send") { Risk = "external", Label = "Send invoices by email", Checked = false },
+    ],
+});
+```
+
+The first call prints three lines to standard error and then waits for the approval:
+
+```text
+Open this link to approve the agent: https://app.lumoauth.dev/orgs/acme-corp/portal/agents/enroll?code=BCDF-GHJK
+Code: BCDF-GHJK
+Key fingerprint: 0wrS-NmDS-VqtN-9lFD. Approve only when the page shows the same fingerprint.
+```
+
+The fingerprint identifies the key of this machine. The approval page shows the fingerprint of the key that LumoAuth registered. When the two differ, another machine asked for the approval, and the person must not approve. To show the three values in your own interface, set `OnCode`: the callback gets an `EnrollmentPrompt` with `VerificationUriComplete`, `UserCode`, `KeyFingerprint` and `ExpiresIn`.
+
+A capability is written `<resource>:<action>`. The person who approves sees the list and can remove entries. LumoAuth grades each scope itself: `Risk` and `Checked` are a proposal that it can only make stricter.
+
+The call ends in one of these ways:
+
+- A person approved: the identity is stored, and the call returns the agent.
+- The person denied: `LumoAuthApprovalDeniedException`.
+- Nobody answered before the code expired: `LumoAuthApprovalTimeoutException`.
+
+Every later call of `EnrollAsync` finds the stored identity, makes no request and returns the agent at once. `new LumoAgent(new LumoAgentOptions())` and `LumoAgent.FromEnvironment()` load it too, when no secret, private key or API key is configured. A process without a terminal therefore never waits for a person: when nothing is stored, the first call that needs a token throws `LumoAuthConfigException`, and the message names `LumoAgent.EnrollAsync`.
+
+The identity is two files in `~/.lumoauth/agents/<region host>/<organization>/`:
+
+| File | Content |
+|---|---|
+| `default.json` | The agent ID, the issuer, the key ID and what was granted. No secret. |
+| `default.key.pem` | The private key (PKCS#8). |
+
+On Linux and macOS the directories have the mode 0700 and the files the mode 0600 from the moment they exist. The SDK refuses a key file that the group or other users can read, and the error says `chmod 600`. On Windows the files are in your profile directory, and the key file is restricted to your account. The private key and the enrollment code of the flow never appear in a log, an error or a debug form.
+
+| `EnrollOptions` member | Meaning | Default |
+|---|---|---|
+| `Capabilities` | What the agent asks for: 1 to 200 entries. Required for a new enrollment. | none |
+| `Name`, `HostLabel` | The agent's name and its machine on the approval page. | `<program> on <machine>`, the machine name |
+| `Delegation` | The agent asks to act on behalf of the person who approves. | `false` |
+| `Profile` | The name of the stored identity. Use one profile for each agent on a machine. | `LUMOAUTH_AGENT_PROFILE`, then `default` |
+| `Home` | The directory of the files. | `LUMOAUTH_HOME`, then `~/.lumoauth` |
+| `Replace` | Enroll again and replace the stored identity. | `false` |
+| `OnCode` | Your callback for the link, the code and the fingerprint. | three lines on standard error |
+| `OrgId`, `BaseUrl`, `CustomDomain`, `Scopes`, `HttpClient`, `Timeout` | The same as for `LumoAgent`. | |
+
+An enrolled agent signs a client assertion with the stored key for each token request. LumoAuth issues it DPoP-bound tokens only, so the agent creates a DPoP key in memory when the process starts and sends a proof with every request. A tool with its own interface can run the two requests itself with `lumo.Agents.StartEnrollmentAsync` and `lumo.Agents.PollEnrollmentAsync`.
+
+#### Use a client secret, a private key or an API key
+
+An agent that was created in the portal with a secret or a registered key signs in with those values:
+
 ```csharp
 using var agent = new LumoAgent(new LumoAgentOptions
 {
-    ClientId = Environment.GetEnvironmentVariable("AGENT_CLIENT_ID"),
-    ClientSecret = Environment.GetEnvironmentVariable("AGENT_CLIENT_SECRET"),
+    ClientId = Environment.GetEnvironmentVariable("LUMOAUTH_AGENT_CLIENT_ID"),
+    ClientSecret = Environment.GetEnvironmentVariable("LUMOAUTH_AGENT_CLIENT_SECRET"),
     OrgId = "acme-corp",
     Scopes = ["agent:act", "documents:read"],
 });
+```
+
+An agent has one credential method. A client secret, a private key and an API key together are a configuration error.
+
+An agent of the **API key** identity type has a key in place of a client ID and a secret:
+
+```csharp
+using var agent = new LumoAgent(new LumoAgentOptions { OrgId = "acme-corp" });   // reads LUMOAUTH_AGENT_API_KEY (agk_…)
+bool allowed = await agent.IsAllowedAsync("document:read");
+```
+
+The key is the credential of every request, so the agent requests no token. A key does not expire, so the rules for it are strict. The SDK sends the key only to LumoAuth. No call returns the key, and no error message or debug text holds it. The Ask API, approvals, tool-call receipts, usage reports, JIT tasks, `Jit.RedeemAsync` with a grant ID and agent CIBA work with a key. To send your own request to LumoAuth's API, call `agent.RequestAsync`, which adds the key.
+
+A call that returns or needs an access token of the agent throws `LumoAuthConfigException`: `AuthenticateAsync`, `GetAccessTokenAsync`, `Client.ApiClientConfigAsync`, `McpTokenAsync` and `McpAuthHandler`, `RequestWorkloadGrantAsync`, `RequestTransactionTokenAsync`, `DelegationChain`, and `DelegateOnBehalfOfAsync` and `CallWithEscalationAsync` of a `JitContext`. Give the agent a private key or an enrollment for these calls. To check an agent at start-up, call `EnsureAuthenticatedAsync`. It returns nothing, and for an agent with a key it makes no request. A key cannot be combined with `Dpop`. A value is refused when it does not start with `agk_`, or when it holds a space or a character outside printable ASCII.
+
+#### Inspect the agent and ask before an action
+
+```csharp
 
 AgentIdentity who = await agent.IdentityAsync();                 // cached; IdentityAsync(refresh: true) reloads it
 IReadOnlyList<string> caps = await agent.CapabilitiesAsync();
@@ -974,7 +1145,7 @@ using var agent = new LumoAgent(new LumoAgentOptions
 });
 ```
 
-With `AGENT_PRIVATE_KEY` (and `AGENT_KEY_ID`) in the environment, `LumoAgent.FromEnvironment()` does the same, and an `AGENT_CLIENT_SECRET` that is still set is not read. Passing a secret and a key together is a `LumoAuthConfigException`. `agent.CreateClientAssertion()` returns a new assertion for requests that you send yourself.
+With `LUMOAUTH_AGENT_PRIVATE_KEY` (and `LUMOAUTH_AGENT_KEY_ID`) in the environment, `LumoAgent.FromEnvironment()` does the same, and a `LUMOAUTH_AGENT_CLIENT_SECRET` that is still set is not read. Passing a secret and a key together in the options is a `LumoAuthConfigException`. `agent.CreateClientAssertion()` returns a new assertion for requests that you send yourself.
 
 #### Bind the agent's tokens to a key (DPoP)
 
@@ -988,15 +1159,78 @@ await agent.AskAsync("invoices:read");              // Authorization: DPoP <toke
 
 Each request then carries a new proof: `typ: dpop+jwt`, the public key in `jwk`, and the claims `jti`, `htm`, `htu`, `iat`, `ath` (the hash of the token) and `nonce` when LumoAuth handed one out. The signer remembers the latest nonce of each origin, and the SDK sends a request once more after a `use_dpop_nonce` answer. The MCP tokens of the agent are bound to the same key, as an MCP server with **Require DPoP** needs. When LumoAuth answers a token request with `token_type: Bearer`, the token travels with the Bearer scheme. `DpopProofSigner` uses ES256 by default; EdDSA, ES384, ES512 and the RSA algorithms work too. `LumoAuthOptions.Dpop` does the same for a `LumoAuthClient`.
 
-#### Put LumoAuth's decisions on your traces
+#### Track model usage
 
-`AgentCallOptions.Traceparent` sends the W3C `traceparent` header with `AskAsync`, `IsAllowedAsync` and `AuthorizeMcpToolAsync`. LumoAuth then writes the trace ID into the audit entries of the decision:
+LumoAuth does not see an agent's model calls, so its token and cost budgets count only what the agent reports. `ReportUsageAsync` reports one amount at once. Usage tracking adds the amounts up and reports the total with later calls. It is off by default: the SDK reports nothing about model usage unless you call `ReportUsageAsync` or switch tracking on.
 
 ```csharp
-AgentAskResult verdict = await agent.AskAsync("files:delete", context, new AgentCallOptions { Traceparent = Activity.Current?.Id });
+await using var agent = new LumoAgent(new LumoAgentOptions { ReportUsage = true });   // or LUMOAUTH_REPORT_USAGE=1
+
+agent.TrackUsage(response);                              // reads the token count from the answer's usage members
+agent.TrackUsage(response.Usage.TotalTokens, costUsd: 0.0042);
+await agent.FlushUsageAsync();                           // reports the pending total now
 ```
 
-A malformed value throws `LumoAuthValidationException` before any request.
+`TrackUsage` returns at once and never throws for a failed report, so usage reporting does not stop the agent's work. The SDK reports the pending total when 60 seconds have passed since the first usage that is still pending, when the pending tokens reach 100000, when you call `FlushUsageAsync`, and when the agent is disposed. It starts no timer: the 60 seconds are checked on the next `TrackUsage` call. After a failed report the total is kept, and the SDK waits 60 seconds before it tries again by itself. `FlushUsageAsync` always tries, and it throws the usual errors.
+
+`TrackUsage(answer)` reads numbers only: `usage.total_tokens`, `usage.input_tokens` + `usage.output_tokens`, `usage.prompt_tokens` + `usage.completion_tokens`, the `usageMetadata` and `usage_metadata` forms, and `Usage.TotalTokenCount` of .NET model libraries. The answer can be a `JsonElement`, a `JsonNode`, a dictionary or an object. The SDK never reads the text of a prompt or of an answer, and it keeps no reference to the answer. `UsageTracker.TokensFrom(answer)` returns the count that it finds, or 0. With tracking off, `TrackUsage` keeps no total and makes no request.
+
+#### Report tool calls
+
+A receipt tells LumoAuth which tool an agent called, how the call was decided and how it ended. LumoAuth writes one audit entry for each receipt and marks the entry as reported by the agent. The SDK sends receipts only when you call `ReportToolCallsAsync`.
+
+```csharp
+int recorded = await agent.ReportToolCallsAsync(
+[
+    ToolCallReceipt.ForCall("github__create_issue", ToolCallDecision.Approved, arguments) with
+    {
+        ServerId = "github", Outcome = ToolCallOutcome.Succeeded, DurationMs = 840, AuditId = verdict.AuditId,
+    },
+    new ToolCallReceipt { Tool = "shell__exec", Decision = ToolCallDecision.Blocked },
+]);
+```
+
+A receipt never holds the arguments or the result of a call. `ForCall` keeps only the SHA-256 digest of the arguments, and `ToolCallReceipt` has no member for a result or an error message. `ToolCallReceipt.ArgumentsSha256(arguments)` computes that digest on your machine. Every LumoAuth SDK gives the same digest for the same arguments, so you can match two calls in the audit log without their content.
+
+| Member | Meaning |
+|---|---|
+| `Tool`, `Decision` | Required. A decision is `Allowed`, `Approved`, `Denied`, `Refused`, `Expired` or `Blocked`. |
+| `Outcome` | `Succeeded`, `Failed` or `NotRun`. After `Denied`, `Refused`, `Expired` or `Blocked` the call did not run: the SDK sends `not_run`, and it refuses `Succeeded` or `Failed`. |
+| `ServerId`, `DurationMs` | The MCP server or tool group, and the duration in milliseconds. |
+| `ArgumentsSha256Digest` | The digest of the arguments. `ForCall` sets it. |
+| `AuditId` | The `AuditId` of the `AskAsync` answer that decided the call. |
+| `ActionId`, `TaskId`, `Traceparent` | The LumoAuth action, the task and the trace of this one call. `ActionId` is the `ActionId` of the `AskAsync` answer. |
+| `ErrorCode` | A short code for a failed call, such as `disk.full`. Never an error message. |
+| `OccurredAt` | The time of the call. The default is the time at which you created the receipt. |
+
+The SDK checks every receipt before the first request and throws `LumoAuthValidationException` for one that breaks a rule. It sends a list of more than 50 receipts in requests of 50, in order, and returns the number that LumoAuth recorded. It does not repeat a failed request and keeps no queue: report in the background when a failed report must not delay the tool call.
+
+#### Put LumoAuth's decisions on your traces
+
+Every request that the SDK sends to LumoAuth carries a W3C `traceparent` header, and you write no code for it. LumoAuth writes the trace ID into the audit entries of the request, so a decision in the audit log leads to the trace of the work that caused it.
+
+In an application with OpenTelemetry or ASP.NET Core, the SDK continues the current span: it reads `System.Diagnostics.Activity.Current`. Without a current span, the SDK starts a trace. All requests of one call carry one trace ID. For `Approvals.RequireAsync` these are the create request and every poll, for `LumoAgent.EnrollAsync` the start request and every poll, and for a `JitContext` every request of the task.
+
+The value of a request comes from the first of these sources that gives a valid value:
+
+1. `AgentCallOptions.Traceparent`, on `AskAsync`, `IsAllowedAsync` and `AuthorizeMcpToolAsync`.
+2. `TraceparentProvider` in the options of the client or the agent. The SDK calls the function for each request.
+3. `Activity.Current`, when its IDs have the W3C format.
+4. A new trace with a random ID. Its flags say that the trace is not sampled.
+
+A value that is not valid is ignored, and the SDK asks the next source. It is never sent. To give several calls one trace without an `Activity`, open a scope:
+
+```csharp
+string traceparent = TraceContext.NewTraceparent();
+using (TraceContext.Begin(traceparent))
+{
+    await agent.AskAsync("files:delete", context);
+    await agent.Approvals.RequireAsync(request);
+}
+logger.LogInformation("LumoAuth trace {TraceId}", TraceContext.TraceIdOf(traceparent));
+```
+
+The SDK adds the header only to requests for LumoAuth. A request that you send to another host through the SDK, such as `JitContext.CallAsync`, gets no header from the SDK. A DPoP proof and an AAuth signature do not cover the header. In ASP.NET Core, the sign-in requests of the OpenID Connect scheme to LumoAuth carry the header too.
 
 #### Get a token from the workload's identity
 
@@ -1027,7 +1261,7 @@ For a user-delegated connection, name the user. LumoAuth gives the token only wh
 
 ### Ask a human for approval
 
-Some actions need a person's approval first. `RequireAsync` creates the approval request, which LumoAuth sends to the user's phone. It then polls until the user answers, and returns the result or throws.
+Some actions need a person's approval first. `RequireAsync` creates the approval request, which LumoAuth sends to the user's phone, and then polls until the user answers. It returns only when the answer is an approval. Every other outcome throws, so the code after the call runs only after an approval.
 
 ```csharp
 try
@@ -1058,7 +1292,93 @@ catch (LumoAuthApprovalNotDeliveredException e)
 }
 ```
 
-By default, the SDK polls every 1.5 seconds for up to 90 seconds. A request that is still pending at the deadline, or that expired on the server, throws `LumoAuthApprovalTimeoutException`.
+By default, the SDK polls every 1.5 seconds for up to 90 seconds. A request that is still pending at the deadline, or that expired on the server, throws `LumoAuthApprovalTimeoutException`, and `e.Approval.Status` tells the two apart.
+
+`RequireAsync` never returns a result that you have to check. A denial throws `LumoAuthApprovalDeniedException`. The same exception is thrown for a cancelled request, for a status that this SDK version does not know and for an answer without a status, and its message names the status. A failed request to LumoAuth throws the usual API or network exception. A cancelled `CancellationToken` throws `OperationCanceledException`.
+
+When your code handles a denial itself, call `RequestAndWaitAsync`. It makes the same requests and returns the outcome as a value: approved, denied, expired, or still pending when the wait ended. Check `IsApproved` before you act, because it is true only for an approval.
+
+```csharp
+ApprovalResult outcome = await agent.Approvals.RequestAndWaitAsync(request);
+if (!outcome.IsApproved)
+{
+    return;                                                   // denied, expired or still pending: outcome.Status says which
+}
+await WireAsync(outcome.Token);
+```
+
+`RequestAndWaitAsync` throws for everything that is not one of these four outcomes: no delivery, a failed request, and a status that the SDK does not know (`LumoAuthValidationException`).
+
+`OnBehalfOf` is optional. Without it, LumoAuth asks the user who is set as the agent's owner, and the agent needs no permission to act for users. The owner answers in the LumoAuth inbox, on the page at `ApprovalUrl`, or in the app. `Delivery` lists the places that the request reached.
+
+```csharp
+ApprovalResult approval = await agent.Approvals.RequireAsync(new ApprovalRequest
+{
+    TaskId = "email-summary-doc-001",
+    Reason = "Email the summary of doc-001 to the finance team",   // no OnBehalfOf: the agent's owner is asked
+});
+```
+
+An approval keeps the status `approved`, so code that only reads the status can run the action twice. `RequireAsync` therefore redeems one use of the approval before it returns. LumoAuth counts the use and refuses a second redemption with `grant_used`. `Redemption` on the result holds LumoAuth's answer: `Use`, `MaxUses`, `UsesRemaining` and `ExpiresAt`. When LumoAuth does not confirm the redemption, `RequireAsync` throws and the action does not run. The SDK sends the redemption once and never repeats it, because a second request could spend a second use.
+
+Name the call in `Call`, and the approval is valid for that exact call only. The SDK computes a digest of the name and the arguments, and it sends only the digest, as `call_sha256` in `authorization_details`. The arguments never leave your process. `RequireAsync` redeems with the same digest, so an approval that a person gave for other arguments does not let this call run.
+
+```csharp
+var arguments = new { to = "cfo@example.com", subject = "Q4 summary" };
+ApprovalResult approval = await agent.Approvals.RequireAsync(new ApprovalRequest
+{
+    TaskId = "email-q4-summary",
+    Reason = "Email the Q4 summary to the CFO",
+    Call = new ActionCall("send_email", arguments),           // the approval is bound to this exact call
+});
+await SendEmailAsync(arguments);                              // runs only after the redemption: approval.Redemption.Use is 1
+```
+
+`CallDigest.Of(name, arguments)` returns the same digest, for the code that receives a call and checks it. The digest is the SHA-256 of the RFC 8785 canonical JSON of `{"arguments": …, "name": …}`, and LumoAuth and every LumoAuth SDK compute the same value for the same call. The arguments are one JSON object, and a call without arguments has the empty object. JSON numbers are doubles, so write an amount of money and a whole number above 2^53 as a string. The name of a call has 1 to 128 characters.
+
+State an amount as facts in `AuthorizationDetails`. The person sees the facts, and `RequireAsync` redeems with the amount and the currency of the facts:
+
+```csharp
+ApprovalResult approval = await agent.Approvals.RequireAsync(new ApprovalRequest
+{
+    TaskId = "refund-order-8841",
+    Reason = "The customer reported a damaged item in order 8841",
+    Impact = ApprovalImpact.High,
+    ExpiresIn = 300,                                          // the person has five minutes to answer
+    AuthorizationDetails = new { type = "refunds", actions = new[] { "create" }, identifier = "order_8841", amount = "50.00", currency = "USD" },
+});
+
+await RefundAsync("order_8841", "50.00");                     // runs only after the redemption of 50.00 USD
+```
+
+Write an amount as a string, because the SDK sends the facts unchanged. The [approval guide](https://docs.lumoauth.dev/agents/push-approval) lists the members of the facts object.
+
+When another process runs the action, switch the redemption off with `Redeem = false`. Then call `RedeemAsync` right before the action, in the process that runs it:
+
+```csharp
+ApprovalResult approval = await agent.Approvals.RequireAsync(request, new WaitOptions { Redeem = false });
+
+// Later, right before the action:
+await agent.Approvals.RedeemAsync(approval.Token!, new ApprovalRedeemRequest { Call = new ActionCall("send_email", arguments) });
+```
+
+`RedeemAsync` returns only when LumoAuth confirmed the redemption, and `RequestAndWaitAsync` never redeems. An approved request must be redeemed before `RedeemableUntil`, which a status call returns next to `MaxUses` and `UsesRemaining`. A refusal throws a `LumoAuthApiException` whose `Code` says why: `not_approved`, `grant_used`, `grant_not_active`, `amount_mismatch`, `call_mismatch`, `amount_required` or `call_required`. A 2xx answer that does not confirm the redemption throws `LumoAuthApprovalDeniedException`.
+
+`WaitOptions.OnCreated` runs once, after LumoAuth accepted the request and before the first poll. Use it to show the person where to answer:
+
+```csharp
+await agent.Approvals.RequireAsync(request, new WaitOptions
+{
+    OnCreated = created => Console.WriteLine($"Approve this action at {created.ApprovalUrl}"),
+});
+```
+
+LumoAuth answers 429 when a [limit rule](https://docs.lumoauth.dev/agents/limits) refuses the action, and when too many requests wait for an answer. Both errors are a `LumoAuthRateLimitException`, their message is LumoAuth's own description, and the SDK does not repeat the request:
+
+| Exception | `Code` | Members |
+| --- | --- | --- |
+| `LumoAuthLimitExceededException` | `limit_exceeded` | `Limit` (the rule and what is used), `LimitId`, `RetryAfter` |
+| `LumoAuthTooManyPendingApprovalsException` | `too_many_pending_approvals` | `Scope` (the ceiling that was reached, such as `agent`), `MaxPending`, `Pending`, `RetryAfter` |
 
 To poll yourself, call `CreateAsync`. It returns at once with a pending `ApprovalResult` whose `Token` identifies the request. Later, `StatusAsync(token)` or `WaitForAsync(token)` reads the state, even from a different process. `StatusAsync` only reads, so a front end can safely poll it. When the request is approved, `ApprovedBy.UserId` is the LumoAuth ID of the person who approved it. The server does not send their email address.
 
@@ -1070,6 +1390,30 @@ Sometimes the prompt reaches no phone:
 Neither case is ever an approval. Tell the user to enroll a device in the LumoAuth mobile app, then ask again. `LumoAuthApprovalNotDeliveredException.TaskId` carries the task ID.
 
 An agent token that was created with the portal's "test token" button cannot create approvals. The server answers 403 with `test_token_not_accepted`.
+
+### Ask a user for authorization (agent CIBA)
+
+An agent can ask a named user for authorization while the user is somewhere else. The user approves on another device, and for some requests a reviewer approves too. The agent then gets a short-lived JIT token for exactly what was approved.
+
+```csharp
+UserAuthorizationToken grant = await agent.RequireUserAuthorizationAsync(new UserAuthorizationRequest
+{
+    LoginHint = "ada@acme.com",
+    AuthorizationDetails = new { type = "email_access", actions = new[] { "send" }, identifier = "board@acme.com" },
+    BindingMessage = "Send Q3 report to board list",
+});
+await SendReportAsync(grant.AccessToken);                     // runs only after the approval
+```
+
+`RequireUserAuthorizationAsync` returns only after an approval. The result has `AccessToken`, `TokenType`, `ExpiresIn`, `AuthorizationDetails` (the approved list), `JitRequestId` and `TaskId`. Every other outcome throws: `LumoAuthApprovalDeniedException` for a denial, `LumoAuthApprovalTimeoutException` when the request expired, and the usual exceptions for a failed call. There is no refresh token, and the SDK does not keep the token.
+
+`AuthorizationDetails` is one object with a `type` ([RFC 9396](https://www.rfc-editor.org/rfc/rfc9396)). Name the user with `LoginHint` or with `IdTokenHint`, never with both. `BindingMessage` is a short text that the user sees with the request, at most 255 characters. `RequestedExpiry` is the number of seconds that the request stays open, and `RequestedTtl` is the number of seconds that the token lasts. The SDK checks these rules before it sends anything.
+
+`UserAuthorizationWaitOptions.OnPending` takes a function that the SDK calls after each pending answer with LumoAuth's text. The text says whether the request waits for the user or for a reviewer, and it can be null.
+
+The two steps are also available on their own. `StartUserAuthorizationAsync(request)` returns `AuthReqId`, `Interval` and `ExpiresIn`. `PollUserAuthorizationAsync(authReqId)` asks once and returns a `UserAuthorizationPoll`: its `Token` is set after an approval, and its `Status` is `pending` or `slow_down` before. Wait `Interval` seconds between two polls, and 5 seconds more after `slow_down`. A request ID works once, so do not poll again after a token answer.
+
+This is a different call from the [application CIBA](#let-a-user-approve-a-sign-in-on-another-device-ciba): the agent authenticates as itself, and `AuthorizationDetails` is required.
 
 ### Request Just-in-Time permissions
 
@@ -1090,11 +1434,28 @@ if (grant.IsApproved)
 }
 ```
 
+When one agent hands a part of its work to another agent, give the second task the ID of the first: `CreateTaskRequest.Named("Summarize").ChildOf(parentTaskId)`, or set `ParentTaskId`. LumoAuth records the new task below the parent, so the audit log shows both tasks as one chain. `jit.ParentTaskId` and `JitTask.ParentTaskId` hold the parent that LumoAuth recorded. `lumo.Jit.CreateTaskAsync` takes the same request.
+
 The permission request uses RFC 9396 `authorization_details`. LumoAuth approves low-risk requests at once. Higher-risk requests go to a human reviewer, and `RequestPermissionAsync` polls every 5 seconds for up to 5 minutes by default. A result that is still pending after the wait means that the wait timed out, not that the request was denied. Set `WaitForDecision = false` in `RequestOptions` to poll yourself with `StatusAsync`.
 
 `CallWithEscalationAsync(method, url)` makes the call with the agent's own token first. If the resource server answers 403 with an `Insufficient-Authorization-Details` header, the method requests exactly those permissions, waits for the decision and retries once with the JIT token. When the request is not approved, you get the original 403 response.
 
 `DelegateOnBehalfOfAsync(userToken)` makes later requests act for a user. `EvaluateTaskAsync` reports the task's outcome. Disposing the context calls `CompleteTaskAsync`.
+
+A valid JIT token shows that the action was approved. It does not show whether the action already ran, and an API that only verifies the token accepts it again until it expires. `Jit.RedeemAsync` asks LumoAuth to count one use of the grant. Call it right before the action, and run the action only when the call returns:
+
+```csharp
+// The API that received the JIT token: the token itself is the credential, and the client's own credential is not sent.
+JitRedemption use = await lumo.Jit.RedeemAsync(JitRedeemRequest.WithToken(jitToken) with
+{
+    Call = new ActionCall("create_refund", arguments),        // or CallSha256, when you hold the digest
+});
+
+// Code that runs beside the agent: the agent's own credential and the ID of the grant.
+await agent.Jit.RedeemAsync(JitRedeemRequest.ForGrant(grantId) with { Amount = "50.00", Currency = "USD" });
+```
+
+The method returns only when LumoAuth answered 200 with `redeemed: true`. Every other answer throws: a `LumoAuthApiException` with the `Code` `grant_used`, `grant_not_active`, `call_mismatch`, `amount_mismatch`, `call_required` or `amount_required`, a `LumoAuthLimitExceededException` for `limit_exceeded`, and a `LumoAuthApprovalDeniedException` for a 2xx answer that does not confirm the redemption. The SDK sends one request and never repeats it, also not after a 429 or a network error. `Amount` is a decimal string, and `Currency` is required with it.
 
 Human reviewers list pending requests with `lumo.Jit.PendingAsync()`. That call needs a user access token with the `jit:approve` scope. Agent and JIT tokens cannot call it. The SDK reads the list from the `data` field of the reply.
 
@@ -1233,7 +1594,7 @@ On both calls, a deny comes back as a result with `Allowed` set to false. It doe
 - An unknown MCP server throws `LumoAuthNotFoundException`.
 - A 429 throws `LumoAuthRateLimitException` with `RetryAfter`.
 
-The SDK checks the arguments before it sends a request. The subject type must be `user` or `agent`. The server ID and the tool must not be empty, and must not contain `/`, `:`, `#` or `*`. A tool name has at most 80 characters. A bad argument throws `LumoAuthValidationException`.
+The SDK checks the arguments before it sends a request. The subject type must be `user` or `agent`. The server ID and the tool must not be empty, and must not contain `/`, `:`, `#`, `*` or a control character such as a line break or a tab. A space is allowed. Each of the two has at most 80 bytes of UTF-8 text, as LumoAuth counts them, and the SDK never shortens a name. A bad argument throws `LumoAuthValidationException`.
 
 ### Get tokens from another authorization server (Workload Authorization Grant)
 
@@ -1274,6 +1635,60 @@ Five things to know:
 On a plain client the same calls are `lumo.Auth.RequestWorkloadGrantAsync(subjectToken, audience)`, which takes the agent's access token, and `lumo.Auth.RedeemWorkloadGrantAsync(grant, resource)`. A client with `LumoAuthOptions.Dpop` sends a DPoP proof with both.
 
 **Your organization as the authorization server.** When your organization accepts the agents of another platform (the platform is registered under **AI Agents → Agents → Agent platforms**), an agent of that platform redeems its grant at your token endpoint. With this SDK that is `lumo.Auth.RedeemWorkloadGrantAsync(grant, resource)` on a client that is configured for your organization, without `tokenEndpoint`.
+
+### Carry the user and the purpose through a call chain (transaction tokens)
+
+The entry service of a call chain exchanges the token of an incoming request for a **transaction token**. The transaction token is a signed JWT that lasts 300 seconds. It carries the user, the scope, the purpose and the requesting workload to the services behind the entry service. An administrator switches transaction tokens on for the organization.
+
+```csharp
+// In the entry service
+using var lumo = new LumoAuthClient(new LumoAuthOptions { OrgId = "acme-corp", ClientId = "gateway-client", ClientSecret = clientSecret });
+TransactionToken txn = await lumo.Auth.RequestTransactionTokenAsync(
+    incomingAccessToken, purpose: "schedule-meeting", scopes: ["calendar:read"]);
+internalRequest.Headers.Add("Txn-Token", txn.Token);
+
+// In an internal service
+var verifier = new TransactionTokenVerifier(new TransactionTokenVerifierOptions { Issuer = "https://app.lumoauth.dev/orgs/acme-corp/api/v1" });
+TransactionTokenClaims claims = await verifier.VerifyAsync(Request.Headers["Txn-Token"].ToString());
+// claims.Txn, claims.Subject, claims.Purpose, claims.Scopes, claims.RequestingWorkload
+```
+
+`RequestTransactionTokenAsync` returns a `TransactionToken` with `Token`, `ExpiresIn` and `IssuedTokenType`. `purpose` is 1 to 64 printable ASCII characters without a space. `scopes` can only name scopes that the subject token holds. LumoAuth sets the audience and the lifetime, so the call has no argument for them. An answer that is not a transaction token throws `LumoAuthValidationException`.
+
+The subject token is an access token by default. Pass `subjectTokenType: AuthResource.TokenTypeIdToken` or `AuthResource.TokenTypeJwt` for another kind. A refresh token throws `LumoAuthValidationException` before any request.
+
+The application authenticates with `ClientId` and `ClientSecret` of the client's options, or with the `client:` argument, for example `ClientAuthentication.PrivateKeyJwt(...)`. Without a credential the call throws `LumoAuthConfigException` before any request. An agent makes the same call as itself: `agent.RequestTransactionTokenAsync(subjectToken, purpose: ...)`.
+
+`TransactionTokenVerifier.VerifyAsync` checks the header type `txn_token+jwt`, the signature with the organization's keys, the issuer, the audience (the issuer followed by `/txn`) and the times. It returns `TransactionTokenClaims` or throws `LumoAuthTokenException`. No check can be switched off. Create one verifier and keep it, because it caches the organization's keys. `TransactionTokenVerifier.For(lumo)` creates one for the organization of a configured client, also on a custom domain.
+
+A transaction token is not an access token. `AccessTokenVerifier` refuses a transaction token, and `TransactionTokenVerifier` refuses an access token. Send it in a header of its own, such as `Txn-Token`, and never as a bearer token.
+
+The API errors are `invalid_request` (transaction tokens are not switched on), `unauthorized_client` (the application has no token exchange) and `invalid_scope` (a scope that the subject token does not hold).
+
+### Get access to another application without a second consent (identity assertions)
+
+With Cross App Access, an application exchanges the user's ID token for an **identity assertion** (ID-JAG) that names the authorization server of another application. It presents the assertion there and gets an access token, and the user sees no second consent screen. LumoAuth can take both roles, and an administrator switches each role on for the organization.
+
+```csharp
+// 1. At the identity provider: an assertion for the other authorization server
+using var lumo = new LumoAuthClient(new LumoAuthOptions { OrgId = "acme-corp", ClientId = "agent-app", ClientSecret = secret });
+IdentityAssertion assertion = await lumo.Auth.RequestIdentityAssertionAsync(
+    idToken, "https://auth.wiki-app.example.com", scopes: ["mcp:read"], resource: "https://mcp.wiki-app.example.com");
+
+// 2. At the organization that the assertion names: an access token
+using var wiki = new LumoAuthClient(new LumoAuthOptions { OrgId = "wiki-app", ClientId = "agent-app-at-wiki", ClientSecret = wikiSecret });
+TokenResponse tokens = await wiki.Auth.RedeemIdentityAssertionAsync(assertion);
+```
+
+`RequestIdentityAssertionAsync` returns an `IdentityAssertion` with `Assertion`, `ExpiresIn`, `Scope` and `Audience`. The audience is the issuer of the other authorization server, exactly as its discovery document publishes it. The SDK sends it unchanged, so a trailing slash counts.
+
+`RedeemIdentityAssertionAsync` returns the token answer. Its `scopes` argument asks for fewer scopes than the assertion carries. With a `Dpop` signer in the client's options, the access token is bound to the key. The answer has no refresh token: when the access token expires, request a new assertion and redeem it.
+
+An assertion works once and lasts five minutes. The SDK does not keep it and does not repeat a redeem call after an error.
+
+Both calls need a client credential: `ClientId` and `ClientSecret` of the client's options, or the `client:` argument with any `ClientAuthentication`. A client without one throws `LumoAuthConfigException` before any request.
+
+The API errors are `invalid_target` (no policy for the audience), `invalid_scope`, `invalid_grant` (a replayed or expired assertion, an unknown issuer, or a user who cannot be matched), `unauthorized_client` and `access_denied`.
 
 ### Verify requests from personal agents
 
@@ -1451,7 +1866,7 @@ Keypair keypair = AAuthKeys.GenerateKeypair("key-1");
 using var client = new AAuthClient(new AAuthClientOptions
 {
     AgentIdentifier = "https://my-agent.example.com",
-    PrivateKeyPem = Environment.GetEnvironmentVariable("AGENT_PRIVATE_KEY"),
+    PrivateKeyPem = aauthPrivateKeyPem,             // keypair.PrivateKeyPem, from your secret store
     OrgId = "acme-corp",
 });
 
@@ -1505,7 +1920,7 @@ app.MapPost("/mcp", async (HttpRequest request, AccessTokenVerifier verifier) =>
 });
 ```
 
-The verifier reads the organization's keys from the discovery document and keeps them for an hour. An unknown `kid` makes it read them again, at most every 30 seconds. The checks, in order: `typ` is `at+jwt`; `alg` is RS*, PS* or ES* (never `none` or HMAC); the key fits; the signature; `iss`; `aud` contains your resource; `exp` and `nbf` (60 seconds of skew); `sub`. A test token (`token_use=test`) is refused. For a DPoP-bound token (`cnf.jkt`), the proof of the request is checked too: the DPoP scheme, the proof's key, `htm`, `htu`, `iat` (at most 5 minutes old), `ath`, a nonce when you expect one, and a new `jti` (`ReplayCache`; share one across servers). `RequireDpop` refuses tokens that are not bound. Each refusal is a `LumoAuthTokenException`: `Reason` names the check (`TOKEN_EXPIRED`, `TOKEN_WRONG_AUDIENCE`, `DPOP_REPLAYED`, …) and `OAuthError` is the error for your `WWW-Authenticate` answer. The claims give `Subject`, `AgentId`, `Actor` and `Act`, `Scopes`, `Capabilities`, `IsDpopBound`, `AuthorizationDetails` and every claim in `Claims`. A token that was revoked before its `exp` still passes; [introspect it](#introspect-a-token) for a call with consequences. This SDK does not verify transaction tokens.
+The verifier reads the organization's keys from the discovery document and keeps them for an hour. An unknown `kid` makes it read them again, at most every 30 seconds. The checks, in order: `typ` is `at+jwt` or `application/at+jwt`, in exactly this spelling; `alg` is RS*, PS* or ES* (never `none` or HMAC); the key fits; the signature; `iss`; `aud` contains your resource; `exp` and `nbf` (60 seconds of skew); `sub`. A test token (`token_use=test`) is refused. For a DPoP-bound token (`cnf.jkt`), the proof of the request is checked too: the DPoP scheme, the proof's key, `htm`, `htu`, `iat`, `ath`, a nonce when you expect one, and a new `jti` of 16 to 512 characters (`ReplayCache`; share one across servers). A proof may be 60 seconds old and 60 seconds ahead of your clock. `ProofMaxAge` raises the age up to 300 seconds, and the verifier refuses a higher value when it is created. The verifier remembers each `jti` for the age plus 60 seconds, and it refuses a proof when the cache cannot record it. `RequireDpop` refuses tokens that are not bound. Each refusal is a `LumoAuthTokenException`: `Reason` names the check (`TOKEN_EXPIRED`, `TOKEN_WRONG_AUDIENCE`, `DPOP_REPLAYED`, …) and `OAuthError` is the error for your `WWW-Authenticate` answer. The claims give `Subject`, `AgentId`, `Actor` and `Act`, `Scopes`, `Capabilities`, `IsDpopBound`, `AuthorizationDetails` and every claim in `Claims`. A token that was revoked before its `exp` still passes; [introspect it](#introspect-a-token) for a call with consequences. This SDK does not verify transaction tokens.
 
 ### Verify JIT tokens
 
@@ -1573,6 +1988,10 @@ using HttpResponseMessage raw = await lumo.RequestRawAsync("GET", lumo.OrgPath("
 
 `OrgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. On a [custom domain](#use-a-custom-domain) it returns `/api/v1/x`, so build paths with it. If you write a path yourself, give it without the `/orgs/...` segment there. The SDK removes that segment from a path only when it names the client's own `OrgId`.
 
+The address is a path that starts with one `/`, or a full `http(s)` URL of the same origin as the base URL. The client sends its credential and its `DefaultHeaders` only to that origin. An address without a leading slash, an address such as `//host/x` or `@host/x`, and a URL of another server throw `LumoAuthValidationException` before any request. Calls that are made for other servers still reach them, and they carry only their own token: `JitContext.CallAsync` with a JIT token, a delegated request of `DelegationChain`, and an AAuth-signed request.
+
+The HTTP client that the SDK creates follows no redirect: a redirect answer is a `LumoAuthApiException` with the 3xx status. The `LumoAuth` client of the ASP.NET Core integration and the backchannel of its OpenID Connect scheme follow none either. When you pass your own `HttpClient` in the options, give it a handler with `AllowAutoRedirect = false`. .NET removes the `Authorization` header when it follows a redirect, but it keeps `X-API-Key` and, for a 307 or 308 answer, the request body.
+
 `ApiClientConfigAsync()` returns the base path, the credential header and the `HttpClient`, so that a client generated from the OpenAPI document can use the same settings. The generated client does not work on a custom domain, because it builds every path with `/orgs/{orgId}`.
 
 ## Errors
@@ -1595,6 +2014,10 @@ LumoAuthException                          Code
 ├── LumoAuthApprovalTimeoutException       APPROVAL_TIMEOUT      nobody answered in time (Approval; OAuthError for a device or CIBA request)
 └── LumoAuthApprovalNotDeliveredException  APPROVAL_NOT_DELIVERED  the prompt reached no device (Reason, TaskId)
 ```
+
+**An error is never permission.** The methods that answer yes or no (`Permissions.CheckAsync`, `CheckAnyAsync`, `CheckAllAsync`, `Zanzibar.CheckAsync`, `Abac.IsAllowedAsync`, `Agents.IsAllowedAsync`, `agent.IsAllowedAsync`) return `true` only when LumoAuth answered with the JSON boolean `true` in `allowed`. An answer without that member, or with a value of another type such as the string `"true"` or the number `1`, is `false`. A refused request, a rate limit and a network failure throw. The `Allowed` property of a decision object follows the same rule. In ASP.NET Core, `[RequirePermission]`, `[RequireRelation]` and `[RequireAbac]` never let the request pass when the check throws a LumoAuth exception. The answer is 503 or 502 (see [Authorize endpoints and controllers](#authorize-endpoints-and-controllers)).
+
+**No answer is kept.** The SDK has no cache of permission, relationship, attribute or Ask answers. Two equal checks are two requests to LumoAuth, so a permission that you take away counts at the next check.
 
 For an API exception, `Code` is the error code from the response body when the server sends one. Otherwise it is the default code in the tree. For example, a 403 scope refusal has the code `forbidden`, but it is still a `LumoAuthPermissionDeniedException`. Match on the exception type rather than on `Code` when you handle HTTP errors.
 
@@ -1667,6 +2090,8 @@ The tables list each method, what it does and the credential or scope that it ne
 | `TokenExchangeAsync` | Runs an RFC 8693 token exchange. |
 | `RequestWorkloadGrantAsync` | Asks LumoAuth for a Workload Authorization Grant that names an agent at another authorization server. |
 | `RedeemWorkloadGrantAsync` | Presents a Workload Authorization Grant at a token endpoint and returns the access token. |
+| `RequestTransactionTokenAsync` | Exchanges the token of an incoming request for a transaction token. `TransactionTokenVerifier` checks one. |
+| `RequestIdentityAssertionAsync`, `RedeemIdentityAssertionAsync` | Cross App Access: gets an identity assertion (ID-JAG) for another authorization server, and presents one for an access token. |
 | `DeviceAuthorizationAsync`, `PollDeviceTokenAsync` | The device authorization grant (RFC 8628). |
 | `BackchannelAuthorizeAsync`, `PollBackchannelTokenAsync` | OpenID CIBA, poll mode. |
 | `IntrospectAsync` | Asks LumoAuth about a token (RFC 7662). |
@@ -1679,15 +2104,23 @@ The tables list each method, what it does and the credential or scope that it ne
 
 | Method | What it does | Credential |
 |---|---|---|
-| `Agents.AskAsync`, `Agents.IsAllowedAsync` | Asks whether an action is allowed. `AgentCallOptions.Traceparent` sends a trace header. | Agent or user token |
+| `LumoAgent.RequireUserAuthorizationAsync`, `StartUserAuthorizationAsync`, `PollUserAuthorizationAsync` | Asks a named user to authorize one action (agent CIBA) and returns the JIT token. | Agent |
+| `LumoAgent.TrackUsage`, `LumoAgent.FlushUsageAsync` | Usage tracking, off by default. `Agents.ReportUsageAsync` reports one amount at once. | Agent |
+| `Agents.ReportToolCallsAsync` | Sends receipts for tool calls. A receipt holds a digest of the arguments, never the arguments. | Agent |
+| `Agents.AskAsync`, `Agents.IsAllowedAsync` | Asks whether an action is allowed. `AgentCallOptions.Traceparent` names the trace of the call. | Agent or user token |
 | `Agents.ListConnectionsAsync`, `GetConnectionTokenAsync` | The token vault: the connections that the agent may use, and a live provider token. | Agent |
 | `Agents.AttestAsync` | Trades a workload's OIDC token for an agent token. | None (the workload token is the credential) |
 | `Agents.MeAsync` | Returns the caller's identity, capabilities and workspace. | Agent or user token. Capabilities are empty for a user token without `authz:read`. |
 | `Agents.InfoAsync`, `CapabilitiesAsync`, `BudgetAsync` | Reads the agent's UserInfo, capabilities or budget. | Agent |
 | `Agents.RegisterAsync` | Registers a new agent. | User token with `admin:agents:write` |
 | `Agents.AuthorizeMcpToolAsync` | Asks whether the calling agent may run one tool on a registered MCP server. A deny returns `Allowed` false and does not throw. | Agent |
-| `Approvals.CreateAsync`, `StatusAsync`, `WaitForAsync`, `RequireAsync` | Creates, reads and waits for approval requests. | Agent |
+| `Approvals.RequireAsync` | Creates an approval request, waits, redeems one use and returns only an approved result. Throws for every other outcome. `ApprovalRequest.Call` binds the approval to one exact call. | Agent |
+| `Approvals.RequestAndWaitAsync` | The same requests, with the outcome as a value. Check `IsApproved`. | Agent |
+| `Approvals.CreateAsync`, `StatusAsync`, `WaitForAsync` | Creates, reads and waits for approval requests, one step at a time. | Agent |
+| `Approvals.RedeemAsync` | Redeems one use of an approved request right before the action. Returns only for a confirmed redemption, and is never repeated by the SDK. | Agent |
 | `Jit.CreateTaskAsync`, `RequestAsync`, `StatusAsync`, `TokenAsync`, `CompleteTaskAsync`, `EvaluateTaskAsync` | The JIT task and request lifecycle. `JitContext` wraps these calls. | Agent |
+| `Jit.RedeemAsync` | Redeems one use of a JIT grant right before the action. Returns only for a confirmed redemption, and is never repeated by the SDK. | The JIT token itself, or the agent with the grant ID |
+| `CallDigest.Of`, `CallDigest.Canonical` | The digest of one exact call (`call_sha256`) and its canonical text. No request. | None |
 | `Jit.PendingAsync` | Lists requests that are pending human review. | User token with `jit:approve` |
 | `Delegation.ConsentUrl`, `ExchangeCodeAsync`, `ExchangeAsync`, `ExchangeForResourceAsync`, `RefreshUserTokenAsync`, `RevokeAsync` | The steps of delegation. `DelegationChain` wraps these calls. | Agent |
 | `Mcp.TokenAsync`, `TokenDetailedAsync` | Gets a token for one MCP server, which is named by its https URL. The token works only at that server. | Agent |
@@ -1727,7 +2160,11 @@ In `LumoAuth.AspNetCore.Poppy`:
 | `AAuthClient`, `AAuthKeys`, `AAuthSigner` | `LumoAuth.AAuth` | Agent keys, request signing and AAuth token flows. |
 | `AAuthVerifier`, `JwksCache` | `LumoAuth.AAuth` | Verify AAuth tokens on a resource server. |
 | `JwtSigningKey`, `ClientAssertionSigner`, `DpopProofSigner`, `Jws` | `LumoAuth.Jose` | Signing keys, `private_key_jwt` assertions, DPoP proofs and JWS checks. |
-| `AccessTokenVerifier`, `JitTokenVerifier`, `IssuerKeySet` | `LumoAuth.Tokens` | Verify access tokens and JIT tokens locally; the organization's keys. |
+| `AccessTokenVerifier`, `JitTokenVerifier`, `TransactionTokenVerifier`, `IssuerKeySet` | `LumoAuth.Tokens` | Verify access tokens, JIT tokens and transaction tokens locally; the organization's keys. |
+| `AgentEnrollmentStore` | `LumoAuth` | Reads the agent identities that are stored on the machine. |
+| `TraceContext` | `LumoAuth` | Creates and checks W3C `traceparent` values, and puts several calls on one trace. |
+| `UsageTracker` | `LumoAuth` | Reads the token count of a model answer. |
+| `LumoAuthEnvironment` | `LumoAuth` | The standard environment names, and the read with the names of earlier releases. |
 | `McpAuthHandler` | `LumoAuth.Mcp` | The MCP token and DPoP proofs on the requests of the official MCP SDK. |
 
 ## Troubleshooting
@@ -1743,6 +2180,8 @@ In `LumoAuth.AspNetCore.Poppy`:
 | `Agents.MeAsync` returns an empty `Capabilities` list | The call used a user token without `authz:read`. | Request `authz:read`, or call it as the agent. |
 | `[RequireAbac]` always denies, and the log says that the request has no user access token | The authentication scheme that signed the request in saved no user token. | Use a LumoAuth scheme that saves tokens (`SaveTokens`), and request `abac:read`. |
 | `[RequireAbac]` always denies with a 403 from LumoAuth in the log | The user token lacks `abac:read`. | Allow `abac:read` on the OAuth client and request it at sign-in. |
+| A route with `[RequirePermission]` or `[RequireRelation]` answers 502 `server_error` | LumoAuth refused the application's API key or the request. The log line "LumoAuth gave no decision" has the reason. A frequent one is an API key without the `authz:check` scope, for a check that names the caller as subject. | Give the API key the `authz:check` scope, or check the key and the organization in the configuration. |
+| A route with `[RequirePermission]`, `[RequireRelation]` or `[RequireAbac]` answers 503 `temporarily_unavailable` | LumoAuth could not answer: no connection, a timeout, a status 5xx or a rate limit. | Try again after the `Retry-After` time when the answer has one. The log line has the reason. |
 | `invalid_grant` from a token exchange | The declared token type does not match the token. Or the subject is no longer active, or it is a JIT task token. | Declare the right `SubjectTokenType`, and exchange an active user's or agent's token. |
 | `invalid_request` from an on-behalf-of exchange with a refresh token | A refresh token cannot be the subject when an agent acts for a user. | Exchange the user's access token or ID token. |
 | A 403 with `test_token_not_accepted` from `Approvals.CreateAsync` | The agent used a portal test token. | Use the agent's real credentials. |
@@ -1754,7 +2193,11 @@ In `LumoAuth.AspNetCore.Poppy`:
 | A 401 with `invalid_client` from a `lumo.Poppy` call | The client ID or secret is wrong, or the application is not a confidential application of this organization. | Set `ClientId` and `ClientSecret` to a confidential application of the organization in `OrgId`. |
 | Every request of a personal agent is refused with `invalid_session`, and the description names the URL (`htu`) | The URL that you sent differs from the address that the personal agent called. | Set `LumoAuth:Poppy:PublicOrigin` to the public address, with the base path if a proxy removes one. |
 | `LumoAuthRateLimitException` | Too many requests. | Wait for `RetryAfter`, then retry. |
-| `LumoAuthConfigException` at construction | No credential, no agent client ID or secret, or no `OrgId` for a call under `/orgs/{orgId}`. | Set the options or the environment variables in [Configuration](#configuration). |
+| `LumoAuthConfigException` at construction | `LumoAuthClient` has no credential, an agent has two credential methods or a stored enrollment that cannot be used, or a call under `/orgs/{orgId}` has no `OrgId`. | Set the options or the environment variables in [Configuration](#configuration). The message names the file of a stored enrollment. |
+| `LumoAuthConfigException` "this agent has no credential" from the first call of a `LumoAgent` | No client secret, private key or API key is configured, and no enrollment is stored on this machine. | Enroll the agent with `LumoAgent.EnrollAsync`, or set one credential. |
+| The ASP.NET Core application does not start: `LumoAuthConfigException` names `LumoAuth:Audience` | `AddLumoAuthBearer` was called without an audience. | Set `LumoAuth:Audience` or `LUMOAUTH_AUDIENCE` to the Resource URI of your API. |
+| The bearer scheme answers 401 `invalid_token` for a token that LumoAuth issued | The token was issued for another audience, or it is an opaque token. | Request the token with `resource` set to the Resource URI of your API, and issue JWT access tokens. |
+| `LumoAuthValidationException` about the address from `RequestAsync`, `RequestJsonAsync` or `RequestRawAsync` | The address has no leading `/`, or it is a URL of another server. | Pass a path such as `lumo.OrgPath("/admin/users")`. Call another API with your own `HttpClient`. |
 | A file-based app (`dotnet run app.cs`) throws `InvalidOperationException` "Reflection-based serialization has been disabled" | File-based apps build for native AOT by default, which turns off reflection-based JSON. The SDK uses it. | Add `#:property PublishAot=false` at the top of the file. |
 | The sign-in ends at the redirect URI with `invalid_request` "This client requires Pushed Authorization Requests" | The application has **Require PAR** on. | Push the request (`PushAuthorizationRequestAsync`), or in ASP.NET Core set `UsePushedAuthorization`. |
 | `LumoAuthAuthenticationException` with `invalid_client` from a token request with `PrivateKeyJwt(clientId, () => …)` | The function returned the same assertion again. LumoAuth accepts each `jti` once. | Sign a new assertion in the function, or pass a `ClientAssertionSigner`. |

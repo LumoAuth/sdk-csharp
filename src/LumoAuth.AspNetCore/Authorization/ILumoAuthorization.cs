@@ -28,6 +28,13 @@ public sealed record LumoAuthPrincipal(string Name, LumoAuthClient Client, Check
         return ReferenceEquals(Client, root) ? root.WithAccessToken(UserAccessToken) : Client;
     }
 
+    /// <summary>
+    /// True when the request came with a bearer token whose audience is this API alone (or that is DPoP-bound).
+    /// LumoAuth's own API does not accept such a token, so <see cref="UserAccessToken"/> is null: permission and
+    /// relationship checks run with the application's API key, and ABAC checks are denied.
+    /// </summary>
+    public bool TokenIsForThisApiOnly { get; init; }
+
     /// <summary>The user's access token shows as present or absent.</summary>
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -47,7 +54,10 @@ public sealed record LumoAuthPrincipal(string Name, LumoAuthClient Client, Check
 /// When the principal signed in with a LumoAuth token (the bearer scheme, or OpenID Connect with
 /// saved tokens), checks run under that token, so they need no API key. Otherwise permission and
 /// relation checks run with the application's API key on behalf of the principal's name (the
-/// <c>sub</c>). ABAC checks always need the user's own token (see <see cref="AbacAsync"/>).
+/// <c>sub</c>). The API key then needs the <c>authz:check</c> scope. ABAC checks always need the user's own token
+/// (see <see cref="AbacAsync"/>).
+/// <para>The methods throw when LumoAuth gives no decision (an outage, a refused credential). They never answer yes
+/// for an error. The <c>Require*</c> attributes and endpoint methods answer 503 or 502 for the same failure.</para>
 /// </summary>
 public interface ILumoAuthorization
 {
@@ -138,7 +148,7 @@ public sealed class LumoAuthorization : ILumoAuthorization
         var client = p.UserClient(_lumo);
         if (client is null)
         {
-            _logger.LogWarning(NoUserTokenMessage, resourceType, action);
+            _logger.LogWarning(p.TokenIsForThisApiOnly ? ResourceTokenMessage : NoUserTokenMessage, resourceType, action);
             return false;
         }
         return await client.Abac.IsAllowedAsync(new AbacCheck(resourceType, action, resourceId) { Context = context }, cancellationToken).ConfigureAwait(false);
@@ -149,6 +159,12 @@ public sealed class LumoAuthorization : ILumoAuthorization
         var context = _accessor.HttpContext ?? throw new LumoAuthPrincipalException("no HTTP request is in progress for the LumoAuth check");
         return await ResolveAsync(context, _lumo).ConfigureAwait(false);
     }
+
+    /// <summary>The warning logged when an ABAC check is denied for want of a user access token.</summary>
+    internal const string ResourceTokenMessage =
+        "LumoAuth ABAC check {ResourceType}/{Action} denied: the request came with an access token for this API alone. "
+        + "LumoAuth's ABAC routes need a token that LumoAuth's own API accepts, and they refuse the organization API key. "
+        + "Check a permission or a relationship for this principal, or read the token's scopes.";
 
     /// <summary>The warning logged when an ABAC check is denied for want of a user access token.</summary>
     internal const string NoUserTokenMessage =
@@ -179,6 +195,12 @@ public sealed class LumoAuthorization : ILumoAuthorization
                 {
                     return new LumoAuthPrincipal(name, session.Dpop is { } dpop ? lumo.WithAccessToken(own, dpop) : lumo.WithAccessToken(own), CheckOptions.None, own);
                 }
+            }
+            else if (result.Properties?.GetParameter<bool>(Authentication.LumoAuthBearerHandler.ResourceOnlyParameter) == true)
+            {
+                // A bearer token for this API alone. LumoAuth's own API refuses it, and the API must not replay the
+                // caller's token there. The checks run with the application's API key and name the token's subject.
+                return new LumoAuthPrincipal(name, lumo, SubjectOptions(name), null) { TokenIsForThisApiOnly = true };
             }
             else if (result.Properties?.GetTokenValue("access_token") is { Length: > 0 } saved)
             {

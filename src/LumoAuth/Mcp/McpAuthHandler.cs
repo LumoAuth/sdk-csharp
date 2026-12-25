@@ -58,6 +58,7 @@ public sealed class McpAuthHandler : DelegatingHandler
     public McpAuthHandler(LumoAgent agent, string resource, McpAuthHandlerOptions? options = null)
         : this((r, ct) => (agent ?? throw new ArgumentNullException(nameof(agent))).Mcp.TokenDetailedAsync(r, null, ct), resource, agent?.Dpop, options)
     {
+        agent?.RequireOAuthCredential("McpAuthHandler");
     }
 
     /// <summary>

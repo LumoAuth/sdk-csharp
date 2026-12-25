@@ -75,6 +75,12 @@ public class AccessTokenVerifierTests : IDisposable
         await Refused("", LumoAuthTokenException.Reasons.Missing);
         await Refused("a.b", LumoAuthTokenException.Reasons.Malformed);
         await Refused(_issuer.Sign(Claims(), "JWT"), LumoAuthTokenException.Reasons.WrongType);
+        // at+jwt and its long name, in exactly this spelling, and no other value.
+        foreach (var typ in new[] { "AT+JWT", "at+JWT", "Application/at+jwt", "application/jwt", "at+jwt " })
+        {
+            await Refused(_issuer.Sign(Claims(), typ), LumoAuthTokenException.Reasons.WrongType);
+        }
+        await Verifier().VerifyAsync(_issuer.Sign(Claims(), "application/at+jwt"));
         await Refused(Jwt.Forge(new { alg = "none", typ = "at+jwt", kid = "acme-rs256-1" }, Claims()), LumoAuthTokenException.Reasons.BadAlgorithm);
         await Refused(Jwt.Forge(new { alg = "HS256", typ = "at+jwt", kid = "acme-rs256-1" }, Claims()), LumoAuthTokenException.Reasons.BadAlgorithm);
         await Refused(Jwt.Forge(new { alg = "RS256", typ = "at+jwt", kid = "acme-rs256-1" }, Claims()), LumoAuthTokenException.Reasons.BadSignature);

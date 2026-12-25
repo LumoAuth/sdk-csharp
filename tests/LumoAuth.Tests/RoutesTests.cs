@@ -24,7 +24,8 @@ public class RoutesTests
     [Fact]
     public void RegistryIsSortedAndComplete()
     {
-        Assert.Equal(56, Routes.Names.Count);
+        Assert.Equal(61, Routes.Names.Count);
+        Assert.Equal(new Routes.Route("POST", "/orgs/{orgId}/api/v1/jit/redeem"), Routes.Get(Routes.JitRedeem));
         Assert.Equal(Routes.Names.OrderBy(n => n, StringComparer.Ordinal), Routes.Names);
         Assert.Equal(new Routes.Route("POST", "/api/v1/authz/check"), Routes.Get(Routes.PermissionsCheck));
         Assert.Equal(new Routes.Route("POST", "/orgs/{orgId}/api/v1/poppy/sessions/verify"), Routes.Get(Routes.PoppyVerifyRequest));

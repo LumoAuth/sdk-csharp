@@ -84,15 +84,27 @@ public static class Routes
     /// <summary>GET /orgs/{orgId}/api/v1/agents/me</summary>
     public const string AgentsMe = "agents.me";
 
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/enrollments/token</summary>
+    public const string AgentsPollEnrollment = "agents.pollEnrollment";
+
     /// <summary>POST /orgs/{orgId}/api/v1/agents/register</summary>
     public const string AgentsRegister = "agents.register";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/me/tool-calls</summary>
+    public const string AgentsReportToolCalls = "agents.reportToolCalls";
 
     /// <summary>POST /orgs/{orgId}/api/v1/agents/me/usage</summary>
     public const string AgentsReportUsage = "agents.reportUsage";
 
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/enrollments</summary>
+    public const string AgentsStartEnrollment = "agents.startEnrollment";
+
     // ── approvals: Push approval for actions
     /// <summary>POST /orgs/{orgId}/api/v1/agents/me/approvals</summary>
     public const string ApprovalsCreate = "approvals.create";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/agents/me/approvals/{token}/redeem</summary>
+    public const string ApprovalsRedeem = "approvals.redeem";
 
     /// <summary>GET /orgs/{orgId}/api/v1/agents/me/approvals/{token}/status</summary>
     public const string ApprovalsStatus = "approvals.status";
@@ -146,6 +158,9 @@ public static class Routes
 
     /// <summary>GET /orgs/{orgId}/api/v1/jit/pending</summary>
     public const string JitPending = "jit.pending";
+
+    /// <summary>POST /orgs/{orgId}/api/v1/jit/redeem</summary>
+    public const string JitRedeem = "jit.redeem";
 
     /// <summary>POST /orgs/{orgId}/api/v1/jit/request</summary>
     public const string JitRequest = "jit.request";
@@ -222,9 +237,13 @@ public static class Routes
         ["agents.getConnectionToken"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/connections/{connectionId}/token"),
         ["agents.listConnections"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me/connections"),
         ["agents.me"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me"),
+        ["agents.pollEnrollment"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/enrollments/token"),
         ["agents.register"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/register"),
+        ["agents.reportToolCalls"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/tool-calls"),
         ["agents.reportUsage"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/usage"),
+        ["agents.startEnrollment"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/enrollments"),
         ["approvals.create"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals"),
+        ["approvals.redeem"] = new Route("POST", "/orgs/{orgId}/api/v1/agents/me/approvals/{token}/redeem"),
         ["approvals.status"] = new Route("GET", "/orgs/{orgId}/api/v1/agents/me/approvals/{token}/status"),
         ["oauth.authorize"] = new Route("GET", "/orgs/{orgId}/api/v1/oauth/authorize"),
         ["oauth.backchannelAuthorize"] = new Route("POST", "/orgs/{orgId}/api/v1/oauth/bc-authorize"),
@@ -242,6 +261,7 @@ public static class Routes
         ["jit.createTask"] = new Route("POST", "/orgs/{orgId}/api/v1/jit/task"),
         ["jit.evaluateTask"] = new Route("POST", "/orgs/{orgId}/api/v1/jit/task/{taskId}/evaluate"),
         ["jit.pending"] = new Route("GET", "/orgs/{orgId}/api/v1/jit/pending"),
+        ["jit.redeem"] = new Route("POST", "/orgs/{orgId}/api/v1/jit/redeem"),
         ["jit.request"] = new Route("POST", "/orgs/{orgId}/api/v1/jit/request"),
         ["jit.requestStatus"] = new Route("GET", "/orgs/{orgId}/api/v1/jit/request/{requestId}/status"),
         ["jit.token"] = new Route("POST", "/orgs/{orgId}/api/v1/jit/request/{requestId}/token"),

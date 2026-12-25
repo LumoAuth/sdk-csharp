@@ -14,7 +14,7 @@ namespace LumoAuth.Models;
 /// Without <see cref="UserId"/> or <see cref="AgentId"/>, the check runs for the caller: the owner of
 /// the API key, or the subject of the access token. With one of them, the SDK sends
 /// <c>"subject": {"type": "user"|"agent", "id": …}</c>. Asking about a subject other than yourself
-/// needs the <c>authz:check</c> scope (an API key can hold it) or the <c>authz.check</c> permission;
+/// needs the <c>authz:check</c> scope (an API key can hold it);
 /// otherwise the server answers 403 <c>INSUFFICIENT_PERMISSIONS</c>. An id that the organization does
 /// not have is answered with 404 <c>SUBJECT_NOT_FOUND</c>.
 /// </remarks>
@@ -45,7 +45,7 @@ public sealed record CheckOptions
 /// <summary>The result of a single permission check.</summary>
 public sealed record PermissionCheck
 {
-    [JsonPropertyName("allowed")] public bool Allowed { get; init; }
+    [JsonPropertyName("allowed"), JsonConverter(typeof(StrictTrueConverter))] public bool Allowed { get; init; }
     [JsonPropertyName("permission")] public string? Permission { get; init; }
     [JsonPropertyName("user_id")] public string? UserId { get; init; }
     /// <summary>"user" or "agent": the kind of subject that the decision is for.</summary>
@@ -73,7 +73,7 @@ public sealed record PermissionBulkCheck
 /// <summary>The result of a check-any / check-all call.</summary>
 public sealed record PermissionMultiCheck
 {
-    [JsonPropertyName("allowed")] public bool Allowed { get; init; }
+    [JsonPropertyName("allowed"), JsonConverter(typeof(StrictTrueConverter))] public bool Allowed { get; init; }
     [JsonPropertyName("permissions")] public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
     [JsonPropertyName("user_id")] public string? UserId { get; init; }
     /// <summary>"user" or "agent": the kind of subject that the decision is for.</summary>
@@ -105,7 +105,7 @@ public sealed record PermissionList
 /// <summary>The result of a relationship check.</summary>
 public sealed record ZanzibarCheck
 {
-    [JsonPropertyName("allowed")] public bool Allowed { get; init; }
+    [JsonPropertyName("allowed"), JsonConverter(typeof(StrictTrueConverter))] public bool Allowed { get; init; }
     [JsonPropertyName("object")] public string? Object { get; init; }
     [JsonPropertyName("relation")] public string? Relation { get; init; }
     [JsonPropertyName("subject")] public string? Subject { get; init; }

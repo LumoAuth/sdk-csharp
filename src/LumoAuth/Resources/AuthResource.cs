@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LumoAuth.Errors;
 using LumoAuth.Internal;
 using LumoAuth.Jose;
@@ -16,7 +17,7 @@ namespace LumoAuth.Resources;
 /// form body or a <see cref="ClientAuthentication"/> and never carry the client's default credential. With a DPoP
 /// signer in the options, they carry a proof, so the tokens are bound to its key.
 /// </summary>
-public sealed class AuthResource
+public sealed partial class AuthResource
 {
     public const string GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange";
     /// <summary>RFC 8628 device authorization grant.</summary>
@@ -63,8 +64,37 @@ public sealed class AuthResource
     /// <summary>What RFC 8628 §3.5 adds to the interval on <c>slow_down</c>.</summary>
     public static readonly TimeSpan SlowDownIncrement = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// RFC 8693 token type of a transaction token (draft-ietf-oauth-transaction-tokens): the
+    /// <c>requested_token_type</c> and the <c>issued_token_type</c> of <see cref="RequestTransactionTokenAsync"/>.
+    /// </summary>
+    public const string TransactionTokenType = "urn:ietf:params:oauth:token-type:txn_token";
+
+    /// <summary>The <c>typ</c> header of a transaction token.</summary>
+    public const string TransactionTokenTyp = "txn_token+jwt";
+
+    /// <summary>
+    /// RFC 8693 token type of an identity assertion (ID-JAG, draft-ietf-oauth-identity-assertion-authz-grant): the
+    /// <c>requested_token_type</c> and the <c>issued_token_type</c> of <see cref="RequestIdentityAssertionAsync"/>.
+    /// </summary>
+    public const string IdentityAssertionTokenType = "urn:ietf:params:oauth:token-type:id-jag";
+
+    /// <summary>The <c>typ</c> header of an identity assertion.</summary>
+    public const string IdentityAssertionTyp = "oauth-id-jag+jwt";
+
+    /// <summary>The value that an authorization server lists in <c>authorization_grant_profiles_supported</c> when it accepts identity assertions.</summary>
+    public const string IdentityAssertionGrantProfile = "urn:ietf:params:oauth:grant-profile:id-jag";
+
     private readonly HttpTransport _http;
+    private readonly string? _clientId;
+    private readonly string? _clientSecret;
     private IssuerKeySet? _keys;
+
+    public AuthResource(HttpTransport http, string? clientId, string? clientSecret) : this(http)
+    {
+        _clientId = string.IsNullOrWhiteSpace(clientId) ? null : clientId;
+        _clientSecret = string.IsNullOrWhiteSpace(clientSecret) ? null : clientSecret;
+    }
 
     public AuthResource(HttpTransport http)
     {
@@ -367,6 +397,8 @@ public sealed class AuthResource
         {
             throw new LumoAuthValidationException("subjectToken is required for a token exchange");
         }
+        RefuseAgentApiKey(request.SubjectToken, "a subject token");
+        RefuseAgentApiKey(request.ActorToken, "an actor token");
         var form = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["grant_type"] = GrantTypeTokenExchange,
@@ -390,6 +422,207 @@ public sealed class AuthResource
             apiRequest.WithClientAuthentication(client, () => _http.Issuer);
         }
         return TokenRequestAsync(form, cancellationToken, apiRequest);
+    }
+
+    // ── Transaction tokens ─────────────────────────────────────────────
+
+    [GeneratedRegex(@"^[\x21-\x7E]{1,64}\z")]
+    private static partial Regex PurposePattern();
+
+    /// <summary>
+    /// An agent API key (<c>agk_…</c>) is the credential of LumoAuth's own API. It is never a subject token or an
+    /// actor token, from whatever place the value comes. The message does not hold the value.
+    /// </summary>
+    private static void RefuseAgentApiKey(string? token, string role)
+    {
+        if (token is not null && token.TrimStart().StartsWith(LumoAgent.ApiKeyPrefix, StringComparison.Ordinal))
+        {
+            throw new LumoAuthConfigException(
+                $"an agent API key cannot be {role}: this call needs an OAuth access token. Give the agent a client secret, a private key or an enrollment for it");
+        }
+    }
+
+    /// <summary>
+    /// The application of a call: the given client authentication, else the client ID and secret of the client's
+    /// options. Without either, the call fails before any request.
+    /// </summary>
+    private ClientAuthentication ApplicationOf(ClientAuthentication? client, string call)
+    {
+        if (client is not null)
+        {
+            return client;
+        }
+        if (_clientId is null || _clientSecret is null)
+        {
+            throw new LumoAuthConfigException(
+                $"{call} needs the credential of an application: set ClientId and ClientSecret in the options "
+                + $"({LumoAuthEnvironment.ClientId} and {LumoAuthEnvironment.ClientSecret}), or pass a ClientAuthentication");
+        }
+        return ClientAuthentication.SecretPost(_clientId, _clientSecret);
+    }
+
+    /// <summary>
+    /// Exchanges the token of an incoming request for a transaction token (draft-ietf-oauth-transaction-tokens). The
+    /// entry service of a call chain makes this call. The transaction token is a signed JWT that lasts 300 seconds
+    /// and carries the user, the scope, the purpose and the requesting workload to the services behind the entry
+    /// service. They check it with <see cref="Tokens.TransactionTokenVerifier"/>.
+    /// <code>
+    /// TransactionToken txn = await lumo.Auth.RequestTransactionTokenAsync(incomingAccessToken, purpose: "schedule-meeting", scopes: ["calendar:read"]);
+    /// request.Headers.Add("Txn-Token", txn.Token);
+    /// </code>
+    /// <para>LumoAuth sets the audience and the lifetime, so the call has no argument for them. A transaction token is
+    /// not an access token: send it in a header of its own, never as a bearer token.</para>
+    /// </summary>
+    /// <param name="subjectToken">The token of the incoming request.</param>
+    /// <param name="purpose">What the transaction is for, such as <c>schedule-meeting</c>: 1 to 64 printable ASCII characters without a space.</param>
+    /// <param name="scopes">Fewer scopes than the subject token holds. Without them the transaction token carries the scope of the subject token.</param>
+    /// <param name="subjectTokenType"><see cref="TokenTypeAccessToken"/> (the default), <see cref="TokenTypeIdToken"/> or <see cref="TokenTypeJwt"/>.</param>
+    /// <param name="client">The application that makes the call. Default: <c>ClientId</c> and <c>ClientSecret</c> of the client's options.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">An empty subject token, a refresh token as subject or a malformed purpose (no request is sent), or an answer that is not a transaction token.</exception>
+    /// <exception cref="LumoAuthConfigException">No application credential is configured or given (no request is sent).</exception>
+    /// <exception cref="LumoAuthApiException"><c>invalid_request</c> (transaction tokens are not switched on), <c>unauthorized_client</c> (the application has no token exchange), <c>invalid_scope</c>.</exception>
+    public async Task<TransactionToken> RequestTransactionTokenAsync(
+        string subjectToken, string? purpose = null, IEnumerable<string>? scopes = null, string? subjectTokenType = null,
+        ClientAuthentication? client = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(subjectToken))
+        {
+            throw new LumoAuthValidationException("subjectToken is required: the token of the incoming request");
+        }
+        var type = string.IsNullOrWhiteSpace(subjectTokenType) ? TokenTypeAccessToken : subjectTokenType;
+        if (type is not (TokenTypeAccessToken or TokenTypeIdToken or TokenTypeJwt))
+        {
+            throw new LumoAuthValidationException("subjectTokenType is TokenTypeAccessToken, TokenTypeIdToken or TokenTypeJwt: a refresh token cannot become a transaction token");
+        }
+        if (purpose is not null && !PurposePattern().IsMatch(purpose))
+        {
+            throw new LumoAuthValidationException("purpose is 1 to 64 printable ASCII characters without a space, for example \"schedule-meeting\"");
+        }
+        RefuseAgentApiKey(subjectToken, "a subject token");
+        var application = ApplicationOf(client, "RequestTransactionTokenAsync");
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["grant_type"] = GrantTypeTokenExchange,
+            ["subject_token"] = subjectToken,
+            ["subject_token_type"] = type,
+            ["requested_token_type"] = TransactionTokenType,
+        };
+        PutIfPresent(form, "purpose", purpose);
+        if (GrantScope(scopes) is { Length: > 0 } scope)
+        {
+            // The scope narrows through azd, whose only member is "scope".
+            form["azd"] = Json.EncodeToString(new Dictionary<string, string>(StringComparer.Ordinal) { ["scope"] = scope });
+        }
+        var apiRequest = ApiRequest.Empty().WithClientAuthentication(application, () => _http.Issuer).WithForm(form).NoAuth().WithoutDefaultHeaders().WithDpopProof();
+        var answer = await _http.CallElementAsync(Routes.OAuthToken, null, apiRequest, cancellationToken).ConfigureAwait(false);
+        var token = Json.GetString(answer, "access_token");
+        if (string.IsNullOrWhiteSpace(token) || Json.GetString(answer, "issued_token_type") != TransactionTokenType)
+        {
+            throw new LumoAuthValidationException("unexpected answer to a transaction token request: no token of type " + TransactionTokenType);
+        }
+        return new TransactionToken(token, WholeSeconds(Json.GetProperty(answer, "expires_in")), TransactionTokenType);
+    }
+
+    // ── Identity assertions (Cross App Access, ID-JAG) ─────────────────
+
+    /// <summary>
+    /// Exchanges a user's ID token for an identity assertion (ID-JAG) that names the authorization server of another
+    /// application. The application presents the assertion there with
+    /// <see cref="RedeemIdentityAssertionAsync(string, IEnumerable{string}?, ClientAuthentication?, CancellationToken)"/>
+    /// and gets an access token, and the user sees no second consent screen.
+    /// <code>
+    /// IdentityAssertion assertion = await lumo.Auth.RequestIdentityAssertionAsync(idToken, "https://auth.wiki-app.example.com", scopes: ["mcp:read"]);
+    /// </code>
+    /// <para>An assertion works once and lasts five minutes. The SDK never keeps one.</para>
+    /// </summary>
+    /// <param name="idToken">The user's ID token, issued to this application.</param>
+    /// <param name="audience">
+    /// The issuer of the other authorization server, exactly as its discovery document publishes it. The SDK sends it
+    /// as given, and a trailing slash counts.
+    /// </param>
+    /// <param name="scopes">The scopes to ask for, in your order.</param>
+    /// <param name="resource">The API or MCP server that the access token will be for (RFC 8707).</param>
+    /// <param name="client">The application that makes the call. Default: <c>ClientId</c> and <c>ClientSecret</c> of the client's options.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">An empty ID token or audience (no request is sent), or an answer that is not an assertion.</exception>
+    /// <exception cref="LumoAuthConfigException">No application credential is configured or given (no request is sent).</exception>
+    /// <exception cref="LumoAuthApiException"><c>invalid_target</c> (no policy for the audience), <c>invalid_scope</c>, <c>invalid_grant</c>, <c>unauthorized_client</c> or <c>access_denied</c>.</exception>
+    public async Task<IdentityAssertion> RequestIdentityAssertionAsync(
+        string idToken, string audience, IEnumerable<string>? scopes = null, string? resource = null,
+        ClientAuthentication? client = null, CancellationToken cancellationToken = default)
+    {
+        RefuseAgentApiKey(idToken, "a subject token");
+        if (string.IsNullOrWhiteSpace(idToken))
+        {
+            throw new LumoAuthValidationException("idToken is required: the user's ID token");
+        }
+        if (string.IsNullOrWhiteSpace(audience))
+        {
+            throw new LumoAuthValidationException("audience is required: the issuer of the other application's authorization server");
+        }
+        var application = ApplicationOf(client, "RequestIdentityAssertionAsync");
+        // The audience goes out as the caller wrote it. The subject is always an ID token.
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["grant_type"] = GrantTypeTokenExchange,
+            ["requested_token_type"] = IdentityAssertionTokenType,
+            ["subject_token"] = idToken,
+            ["subject_token_type"] = TokenTypeIdToken,
+            ["audience"] = audience,
+        };
+        PutIfPresent(form, "scope", GrantScope(scopes));
+        PutIfPresent(form, "resource", resource);
+        var apiRequest = ApiRequest.Empty().WithClientAuthentication(application, () => _http.Issuer).WithForm(form).NoAuth().WithoutDefaultHeaders();
+        var answer = await _http.CallElementAsync(Routes.OAuthToken, null, apiRequest, cancellationToken).ConfigureAwait(false);
+        var assertion = Json.GetString(answer, "access_token");
+        if (string.IsNullOrWhiteSpace(assertion) || Json.GetString(answer, "issued_token_type") != IdentityAssertionTokenType)
+        {
+            throw new LumoAuthValidationException("unexpected answer to an identity assertion request: no assertion of type " + IdentityAssertionTokenType);
+        }
+        return new IdentityAssertion(assertion, WholeSeconds(Json.GetProperty(answer, "expires_in")), Json.GetString(answer, "scope"), audience);
+    }
+
+    /// <summary>
+    /// Presents an identity assertion at the token endpoint of the organization that this client is configured for,
+    /// and returns the access token. The application authenticates with its credential at this organization. With a
+    /// DPoP signer in the client's options the access token is bound to the key. The answer has no refresh token: when
+    /// the access token expires, request a new assertion and redeem it.
+    /// <para>An assertion works once. The SDK does not repeat the call after an error.</para>
+    /// </summary>
+    /// <param name="assertion">The assertion.</param>
+    /// <param name="scopes">Fewer scopes than the assertion carries.</param>
+    /// <param name="client">The application at this organization. Default: <c>ClientId</c> and <c>ClientSecret</c> of the client's options.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <exception cref="LumoAuthValidationException">An empty assertion (no request is sent), or an answer without an access token.</exception>
+    /// <exception cref="LumoAuthConfigException">No application credential is configured or given (no request is sent).</exception>
+    /// <exception cref="LumoAuthApiException"><c>invalid_grant</c> (a replayed or expired assertion, an unknown issuer, or a user who cannot be matched), <c>invalid_scope</c>, <c>unauthorized_client</c> or <c>access_denied</c>.</exception>
+    public async Task<TokenResponse> RedeemIdentityAssertionAsync(string assertion, IEnumerable<string>? scopes = null, ClientAuthentication? client = null, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(assertion))
+        {
+            throw new LumoAuthValidationException("assertion is required: the identity assertion");
+        }
+        var application = ApplicationOf(client, "RedeemIdentityAssertionAsync");
+        // The assertion carries the audience and the resource: the form names neither.
+        var form = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["grant_type"] = JwtBearerGrant,
+            ["assertion"] = assertion,
+        };
+        PutIfPresent(form, "scope", GrantScope(scopes));
+        var apiRequest = ApiRequest.Empty().WithClientAuthentication(application, () => _http.Issuer).WithoutDefaultHeaders();
+        return await TokenRequestAsync(form, cancellationToken, apiRequest).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <see cref="RedeemIdentityAssertionAsync(string, IEnumerable{string}?, ClientAuthentication?, CancellationToken)"/>
+    /// with the <see cref="IdentityAssertion"/> that <see cref="RequestIdentityAssertionAsync"/> returned.
+    /// </summary>
+    public Task<TokenResponse> RedeemIdentityAssertionAsync(IdentityAssertion assertion, IEnumerable<string>? scopes = null, ClientAuthentication? client = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(assertion);
+        return RedeemIdentityAssertionAsync(assertion.Assertion, scopes, client, cancellationToken);
     }
 
     // ── Workload Authorization Grant ───────────────────────────────────
@@ -439,6 +672,7 @@ public sealed class AuthResource
         {
             throw new LumoAuthValidationException("audience is required: the issuer identifier of the authorization server");
         }
+        RefuseAgentApiKey(subjectToken, "a subject token");
         // The audience goes out as the caller wrote it: LumoAuth compares it as an exact string with the listed one.
         var form = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -535,6 +769,10 @@ public sealed class AuthResource
         PutIfPresent(form, "scope", GrantScope(scopes));
         // The grant is the only credential. Another authorization server gets none of the client's default headers.
         var apiRequest = ApiRequest.Empty().WithForm(form).NoAuth().WithDpopProof().WithoutDefaultHeaders(all: url is not null);
+        if (url is not null)
+        {
+            apiRequest.ForOtherServers();
+        }
         var token = url is null
             ? await _http.CallAsync<TokenResponse>(Routes.OAuthToken, null, apiRequest, cancellationToken).ConfigureAwait(false)
             // Another authorization server: this URL and no other. A redirect answer is an error, not a second request with the grant.
@@ -742,6 +980,7 @@ public sealed class AuthResource
     /// <summary>The polling loop of the device and CIBA grants (RFC 8628 §3.4 and §3.5, CIBA Core §11).</summary>
     private async Task<TokenResponse> PollAsync(Dictionary<string, string?> grant, TokenPollOptions options, CancellationToken cancellationToken)
     {
+        TraceContext.BeginCall(); // every poll carries one trace ID
         var time = options.TimeProvider ?? TimeProvider.System;
         var interval = options.Interval is { } given && given > TimeSpan.Zero ? given : TimeSpan.FromSeconds(5);
         DateTimeOffset? deadline = options.ExpiresIn is { } expiresIn ? time.GetUtcNow() + expiresIn : null;

@@ -34,7 +34,7 @@ public sealed record McpToolResource
 /// </summary>
 public sealed record McpToolDecision : IRawPayload<McpToolDecision>
 {
-    [JsonPropertyName("allowed")] public bool Allowed { get; init; }
+    [JsonPropertyName("allowed"), JsonConverter(typeof(StrictTrueConverter))] public bool Allowed { get; init; }
     [JsonPropertyName("subject")] public McpSubject? Subject { get; init; }
     [JsonPropertyName("resource")] public McpToolResource? Resource { get; init; }
     [JsonIgnore] public JsonElement Raw { get; init; }
@@ -48,7 +48,7 @@ public sealed record McpToolDecision : IRawPayload<McpToolDecision>
 /// </summary>
 public sealed record AgentMcpToolDecision : IRawPayload<AgentMcpToolDecision>
 {
-    [JsonPropertyName("allowed")] public bool Allowed { get; init; }
+    [JsonPropertyName("allowed"), JsonConverter(typeof(StrictTrueConverter))] public bool Allowed { get; init; }
     [JsonPropertyName("agent_id")] public string? AgentId { get; init; }
     [JsonPropertyName("resource")] public McpToolResource? Resource { get; init; }
     [JsonIgnore] public JsonElement Raw { get; init; }

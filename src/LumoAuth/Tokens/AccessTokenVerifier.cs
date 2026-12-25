@@ -34,8 +34,12 @@ public sealed record AccessTokenVerifierOptions
     /// <summary>Refuse tokens that are not DPoP-bound (no <c>cnf.jkt</c>).</summary>
     public bool RequireDpop { get; init; }
 
-    /// <summary>How old a DPoP proof may be. Default: 300 seconds, as on the server.</summary>
-    public TimeSpan ProofMaxAge { get; init; } = TimeSpan.FromSeconds(300);
+    /// <summary>
+    /// How old a DPoP proof may be. Default: 60 seconds. You may raise it up to 300 seconds, LumoAuth's own value. The
+    /// verifier refuses a higher value when it is created. A proof may be at most 60 seconds ahead of this clock,
+    /// whatever <see cref="ClockSkew"/> is.
+    /// </summary>
+    public TimeSpan ProofMaxAge { get; init; } = TimeSpan.FromSeconds(AccessTokenVerifier.ProofMaxAgeDefaultSeconds);
 
     /// <summary>Where proof <c>jti</c> values are remembered. Default: in memory, per verifier. Use a shared one behind a load balancer.</summary>
     public IDpopReplayCache? ReplayCache { get; init; }
@@ -226,7 +230,31 @@ public sealed class AccessTokenVerifier
         _keys = options.Keys ?? new IssuerKeySet(options.Issuer, options.CustomDomain, options.HttpClient, keys: options.Jwks, timeProvider: _time);
         Issuer = _keys.Issuer;
         _replay = options.ReplayCache ?? new InMemoryDpopReplayCache(timeProvider: _time);
+        var maxAge = (long)Math.Ceiling(options.ProofMaxAge.TotalSeconds);
+        if (maxAge > ProofMaxAgeLimitSeconds)
+        {
+            // Refused, not cut: a wrong value must not leave a wider window than the one that the developer expects to see fail.
+            throw new LumoAuthConfigException(
+                $"ProofMaxAge is at most {ProofMaxAgeLimitSeconds} seconds, the value that LumoAuth itself uses. The default is {ProofMaxAgeDefaultSeconds} seconds");
+        }
+        _proofMaxAge = maxAge <= 0 ? ProofMaxAgeDefaultSeconds : maxAge;
+        _proofFutureSkew = Math.Clamp((long)options.ClockSkew.TotalSeconds, 0, ProofFutureSkewSeconds);
     }
+
+    /// <summary>The default age of a DPoP proof, in seconds.</summary>
+    public const int ProofMaxAgeDefaultSeconds = 60;
+
+    /// <summary>The highest age of a DPoP proof that an option can set, in seconds: LumoAuth's own value.</summary>
+    public const int ProofMaxAgeLimitSeconds = 300;
+
+    /// <summary>How far ahead of this clock the <c>iat</c> of a DPoP proof may be at most, in seconds.</summary>
+    public const int ProofFutureSkewSeconds = 60;
+
+    /// <summary>The shortest and the longest <c>jti</c> of a DPoP proof, in characters.</summary>
+    internal const int JtiMinCharacters = 16, JtiMaxCharacters = 512;
+
+    private readonly long _proofMaxAge;
+    private readonly long _proofFutureSkew;
 
     /// <summary>The issuer that tokens must name.</summary>
     public string Issuer { get; }
@@ -253,6 +281,12 @@ public sealed class AccessTokenVerifier
             : null;
     }
 
+    /// <summary>
+    /// True for <c>at+jwt</c>, the form that LumoAuth writes, and for <c>application/at+jwt</c>, the long name of the
+    /// same type in RFC 9068. No other value is an access token: another spelling in capitals is refused too.
+    /// </summary>
+    internal static bool IsAccessTokenType(string? typ) => typ is "at+jwt" or "application/at+jwt";
+
     /// <summary>Verifies <paramref name="token"/>; <paramref name="dpop"/> is required for a DPoP-bound token.</summary>
     /// <exception cref="LumoAuthTokenException">the token (or its proof) is refused; <see cref="LumoAuthTokenException.Reason"/> says why</exception>
     public async Task<AccessTokenClaims> VerifyAsync(string token, DpopRequest? dpop = null, CancellationToken cancellationToken = default)
@@ -273,7 +307,7 @@ public sealed class AccessTokenVerifier
             throw new LumoAuthTokenException("malformed access token: " + e.Message, LumoAuthTokenException.Reasons.Malformed, innerException: e);
         }
         var typ = parts.Type;
-        if (typ is null || !(typ.Equals("at+jwt", StringComparison.OrdinalIgnoreCase) || typ.Equals("application/at+jwt", StringComparison.OrdinalIgnoreCase)))
+        if (!IsAccessTokenType(typ))
         {
             throw new LumoAuthTokenException($"the token's typ must be at+jwt, not {typ ?? "(none)"}", LumoAuthTokenException.Reasons.WrongType);
         }
@@ -431,6 +465,11 @@ public sealed class AccessTokenVerifier
         }
         var p = proof.Payload;
         var jti = Json.GetString(p, "jti") ?? throw Dpop("the DPoP proof has no jti", LumoAuthTokenException.Reasons.DpopInvalid);
+        var jtiCharacters = jti.EnumerateRunes().Count();
+        if (jtiCharacters is < JtiMinCharacters or > JtiMaxCharacters)
+        {
+            throw Dpop("the DPoP proof's jti must have 16 to 512 characters", LumoAuthTokenException.Reasons.DpopInvalid);
+        }
         if (!string.Equals(Json.GetString(p, "htm"), dpop.Method, StringComparison.OrdinalIgnoreCase))
         {
             throw Dpop("the DPoP proof's htm is not the request method", LumoAuthTokenException.Reasons.DpopInvalid);
@@ -454,11 +493,11 @@ public sealed class AccessTokenVerifier
         {
             throw Dpop("the DPoP proof has no iat", LumoAuthTokenException.Reasons.DpopInvalid);
         }
-        if (iat > now + skew)
+        if (iat > now + _proofFutureSkew)
         {
             throw Dpop("the DPoP proof's iat is in the future", LumoAuthTokenException.Reasons.DpopInvalid);
         }
-        if (iat < now - (long)_options.ProofMaxAge.TotalSeconds)
+        if (iat < now - _proofMaxAge)
         {
             throw Dpop("the DPoP proof is too old", LumoAuthTokenException.Reasons.DpopInvalid);
         }
@@ -470,7 +509,19 @@ public sealed class AccessTokenVerifier
         {
             throw Dpop("the DPoP proof has no fresh nonce", LumoAuthTokenException.Reasons.DpopUseNonce, DpopProofSigner.UseDpopNonce);
         }
-        if (!_replay.TryAdd(thumbprint + ":" + jti, _options.ProofMaxAge + _options.ClockSkew))
+        // The record lives as long as the proof can pass the time check: its greatest age plus the time that its iat
+        // may be ahead. A shorter record would leave a time in which an accepted proof passes a second time.
+        bool isNew;
+        try
+        {
+            isNew = _replay.TryAdd(thumbprint + ":" + jti, TimeSpan.FromSeconds(_proofMaxAge + _proofFutureSkew));
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // A proof that cannot be recorded could be sent again, so it is refused.
+            throw new LumoAuthTokenException("the DPoP proof could not be recorded for the replay check", LumoAuthTokenException.Reasons.DpopInvalid, "invalid_dpop_proof", e);
+        }
+        if (!isNew)
         {
             throw Dpop("the DPoP proof was used before", LumoAuthTokenException.Reasons.DpopReplayed);
         }

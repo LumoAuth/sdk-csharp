@@ -67,7 +67,7 @@ public class SeveralSchemesTests
         var request = new HttpRequestMessage(HttpMethod.Get, path);
         if (token is not null)
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", app.Token(token));
         }
         if (cookie is not null)
         {
@@ -86,12 +86,12 @@ public class SeveralSchemesTests
         using var response = await SendAsync(app, "/api/edit", "user-token", cookie);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var check = app.Server.Requests.Single(r => r.Path == CheckPath);
-        Assert.Equal("Bearer user-token", check.Header("Authorization"));
+        Assert.Equal("Bearer " + app.Token("user-token"), check.Header("Authorization"));
         Assert.Null(check.Header("X-API-Key"));
 
         using var abac = await SendAsync(app, "/api/abac/7", "user-token", cookie);
         Assert.Equal(HttpStatusCode.OK, abac.StatusCode);
-        Assert.Equal("Bearer user-token", app.Server.Last.Header("Authorization"));
+        Assert.Equal("Bearer " + app.Token("user-token"), app.Server.Last.Header("Authorization"));
     }
 
     [Fact]
@@ -107,11 +107,12 @@ public class SeveralSchemesTests
     }
 
     [Theory]
-    [InlineData("user-token", false, "u1|True", "Bearer user-token")]
-    [InlineData(null, true, "u-admin|False", "Bearer admin-token")]
-    public async Task APolicyWithBothSchemesUsesTheOneThatSignedIn(string? token, bool withCookie, string expected, string authorization)
+    [InlineData("user-token", false, "u1|True")]
+    [InlineData(null, true, "u-admin|False")]
+    public async Task APolicyWithBothSchemesUsesTheOneThatSignedIn(string? token, bool withCookie, string expected)
     {
         await using var app = WebAndApi();
+        var authorization = token is null ? "Bearer admin-token" : "Bearer " + app.Token(token);
         using var response = await SendAsync(app, "/api/who", token, withCookie ? await SignInAsync(app) : null);
         Assert.Equal(expected, await response.Content.ReadAsStringAsync());
         Assert.Equal(authorization, app.Server.Requests.Single(r => r.Path == CheckPath).Header("Authorization"));
@@ -124,7 +125,7 @@ public class SeveralSchemesTests
         using var response = await SendAsync(app, "/api/who", "user-token", await SignInAsync(app));
         var who = (await response.Content.ReadAsStringAsync()).Split('|');
         // ASP.NET Core merges both principals; whichever subject it puts first, the token is that person's.
-        var expected = who[0] == "u1" ? "Bearer user-token" : "Bearer admin-token";
+        var expected = who[0] == "u1" ? "Bearer " + app.Token("user-token") : "Bearer admin-token";
         Assert.Equal(expected, app.Server.Requests.Single(r => r.Path == CheckPath).Header("Authorization"));
         Assert.Equal(who[0] == "u1" ? "True" : "False", who[1]);
     }
@@ -138,6 +139,6 @@ public class SeveralSchemesTests
                 context.Request.Headers.Authorization.Count > 0 ? LumoAuthDefaults.BearerScheme : LumoAuthDefaults.CookieScheme));
         using var response = await SendAsync(app, "/edit", "user-token", await SignInAsync(app));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("Bearer user-token", app.Server.Requests.Single(r => r.Path == CheckPath).Header("Authorization"));
+        Assert.Equal("Bearer " + app.Token("user-token"), app.Server.Requests.Single(r => r.Path == CheckPath).Header("Authorization"));
     }
 }

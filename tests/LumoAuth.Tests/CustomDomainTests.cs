@@ -504,8 +504,9 @@ public class CustomDomainTests
         // Another organization's segment, or a longer slug that starts the same, is sent as given.
         Assert.Equal(Domain + "/orgs/other/api/v1/admin/users", await Sent(withOrg, "/orgs/other/api/v1/admin/users"));
         Assert.Equal(Domain + "/orgs/acme-corp-eu/api/v1/admin/users", await Sent(withOrg, "/orgs/acme-corp-eu/api/v1/admin/users"));
-        // An absolute URL is used as it is.
-        Assert.Equal("https://elsewhere.example/orgs/acme-corp/x", await Sent(withOrg, "https://elsewhere.example/orgs/acme-corp/x"));
+        // An absolute URL of the custom domain is used as it is, and one of another server is refused.
+        Assert.Equal(Domain + "/orgs/other/x", await Sent(withOrg, Domain + "/orgs/other/x"));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => Sent(withOrg, "https://elsewhere.example/orgs/acme-corp/x"));
 
         // Without an org ID the SDK does not guess: the path is sent as given.
         var withoutOrg = OnDomain();

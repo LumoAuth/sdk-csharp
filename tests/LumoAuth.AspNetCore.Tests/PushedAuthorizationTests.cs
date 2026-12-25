@@ -108,6 +108,21 @@ public class PushedAuthorizationTests
         Assert.Null(response.Headers.Location);
     }
 
+    [Theory]
+    [InlineData(503)]
+    [InlineData(429)]
+    public async Task APushThatLumoAuthCannotAnswerIs503(int status)
+    {
+        var server = new FakeServer();
+        server.On(Par, Reply.Json(status, new { error = "upstream words" }).Header("Retry-After", "9"));
+        await using var app = App(server, push: true);
+        using var response = await app.GetAsync("/me");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("9", Assert.Single(response.Headers.GetValues("Retry-After")));
+        Assert.Equal("{\"error\":\"temporarily_unavailable\"}", await response.Content.ReadAsStringAsync());
+        Assert.Null(response.Headers.Location);
+    }
+
     [Fact]
     public async Task TheLogNamesTheErrorCodeOfARefusedPush()
     {

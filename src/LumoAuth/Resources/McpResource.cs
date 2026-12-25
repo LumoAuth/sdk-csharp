@@ -55,6 +55,12 @@ public sealed class McpResource
         var token = subjectToken;
         if (string.IsNullOrWhiteSpace(token))
         {
+            if (_http.HasAgentApiKey)
+            {
+                throw new LumoAuthConfigException(
+                    "an MCP token needs an access token of the agent, and this agent has an API key and no access token. "
+                    + "Give the agent a private key or an enrollment, or pass the subject token of the user");
+            }
             token = await _http.GetBearerTokenAsync(cancellationToken).ConfigureAwait(false)
                     ?? throw new LumoAuthConfigException("MCP token exchange needs a subject token - authenticate first, or pass one explicitly");
         }
@@ -102,7 +108,8 @@ public sealed class McpResource
 
     /// <summary>
     /// Checks the server ID and tool name of a per-tool check: both non-empty, neither containing
-    /// <c>/</c>, <c>:</c>, <c>#</c> or <c>*</c>, and the tool at most 80 characters.
+    /// <c>/</c>, <c>:</c>, <c>#</c>, <c>*</c> or a control character, and each at most 80 bytes as UTF-8. A space is
+    /// allowed. The SDK never cuts a name.
     /// </summary>
     internal static void ValidateToolTarget(string? serverId, string? tool)
     {
@@ -118,13 +125,27 @@ public sealed class McpResource
         {
             throw new LumoAuthValidationException("a tool name is required");
         }
+        // Every character of the Unicode category Cc: U+0000 to U+001F and U+007F to U+009F. The message does not repeat the value.
+        if (serverId.Any(char.IsControl))
+        {
+            throw new LumoAuthValidationException("the MCP server ID contains a control character, such as a line break or a tab");
+        }
+        if (tool.Any(char.IsControl))
+        {
+            throw new LumoAuthValidationException("the tool name contains a control character, such as a line break or a tab");
+        }
         if (tool.IndexOfAny(ReservedToolChars) >= 0)
         {
             throw new LumoAuthValidationException($"invalid tool name \"{tool}\": it must not contain '/', ':', '#' or '*'");
         }
-        if (tool.Length > MaxToolLength)
+        // LumoAuth counts the bytes of the UTF-8 text, so a name with letters outside ASCII is full sooner.
+        if (System.Text.Encoding.UTF8.GetByteCount(tool) > MaxToolBytes)
         {
-            throw new LumoAuthValidationException($"the tool name is {tool.Length} characters long; the limit is {MaxToolLength}");
+            throw new LumoAuthValidationException($"the tool name is {System.Text.Encoding.UTF8.GetByteCount(tool)} bytes long as UTF-8; the limit is {MaxToolBytes}");
+        }
+        if (System.Text.Encoding.UTF8.GetByteCount(serverId) > MaxToolBytes)
+        {
+            throw new LumoAuthValidationException($"the MCP server ID is longer than {MaxToolBytes} bytes as UTF-8");
         }
     }
 
@@ -147,7 +168,7 @@ public sealed class McpResource
         }
     }
 
-    private const int MaxToolLength = 80;
+    private const int MaxToolBytes = 80;
 
     private static readonly char[] ReservedToolChars = { '/', ':', '#', '*' };
 

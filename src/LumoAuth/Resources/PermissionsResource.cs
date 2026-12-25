@@ -11,7 +11,7 @@ namespace LumoAuth.Resources;
 /// without an org ID.</para>
 /// <para>Each check runs for the caller unless <see cref="CheckOptions.UserId"/> or
 /// <see cref="CheckOptions.AgentId"/> names another subject. That needs the <c>authz:check</c> scope
-/// (an API key can hold it) or the <c>authz.check</c> permission, else the server answers 403
+/// (an API key can hold it), else the server answers 403
 /// <c>INSUFFICIENT_PERMISSIONS</c>. A user is named by the LumoAuth user id (a UUID); an id that the
 /// organization does not have gets 404 <c>SUBJECT_NOT_FOUND</c>.</para>
 /// <code>
@@ -29,9 +29,9 @@ public sealed class PermissionsResource
     }
 
     /// <summary>Whether the principal holds a permission.</summary>
-    public async Task<bool> CheckAsync(string permission, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<bool> CheckAsync(string permission, CheckOptions? options = null, CancellationToken cancellationToken = default)
     {
-        return (await CheckDetailedAsync(permission, options, cancellationToken).ConfigureAwait(false)).Allowed;
+        return UnreadableAnswer.IsFalse(CheckDetailedAsync(permission, options, cancellationToken), check => check.Allowed);
     }
 
     /// <summary><see cref="CheckAsync"/> with the full response: the slug, the principal evaluated, the context echoed back.</summary>
@@ -44,7 +44,7 @@ public sealed class PermissionsResource
         var body = CheckBody(options);
         body["permission"] = permission;
         return await _http.CallAsync<PermissionCheck>(Routes.PermissionsCheck, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
-               ?? throw new LumoAuthValidationException("the permission check returned no body");
+               ?? throw UnreadableAnswer.Error("the permission check returned no body");
     }
 
     /// <summary>Evaluates many permissions in one round trip; one decision per requested slug.</summary>
@@ -58,9 +58,9 @@ public sealed class PermissionsResource
     }
 
     /// <summary>Whether the principal holds at least one of the permissions (logical OR).</summary>
-    public async Task<bool> CheckAnyAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<bool> CheckAnyAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
     {
-        return (await CheckAnyDetailedAsync(permissions, options, cancellationToken).ConfigureAwait(false)).Allowed;
+        return UnreadableAnswer.IsFalse(CheckAnyDetailedAsync(permissions, options, cancellationToken), check => check.Allowed);
     }
 
     public Task<PermissionMultiCheck> CheckAnyDetailedAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
@@ -69,9 +69,9 @@ public sealed class PermissionsResource
     }
 
     /// <summary>Whether the principal holds every one of the permissions (logical AND).</summary>
-    public async Task<bool> CheckAllAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<bool> CheckAllAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
     {
-        return (await CheckAllDetailedAsync(permissions, options, cancellationToken).ConfigureAwait(false)).Allowed;
+        return UnreadableAnswer.IsFalse(CheckAllDetailedAsync(permissions, options, cancellationToken), check => check.Allowed);
     }
 
     public Task<PermissionMultiCheck> CheckAllDetailedAsync(IEnumerable<string> permissions, CheckOptions? options = null, CancellationToken cancellationToken = default)
@@ -103,7 +103,7 @@ public sealed class PermissionsResource
         var body = CheckBody(options);
         body["permissions"] = slugs;
         return await _http.CallAsync<PermissionMultiCheck>(route, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
-               ?? throw new LumoAuthValidationException("the permission check returned no body");
+               ?? throw UnreadableAnswer.Error("the permission check returned no body");
     }
 
     private static string[] RequirePermissions(IEnumerable<string>? permissions)

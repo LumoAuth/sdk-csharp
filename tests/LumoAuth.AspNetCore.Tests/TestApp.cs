@@ -19,6 +19,46 @@ namespace LumoAuth.AspNetCore.Tests;
 /// <summary>A minimal API app wired to a <see cref="FakeServer"/>, exercising every integration point.</summary>
 public sealed class TestApp : IAsyncDisposable
 {
+    /// <summary>The resource identifier of the test API: the audience that its bearer scheme requires.</summary>
+    public const string Audience = "https://api.acme.test";
+
+    /// <summary>The organization's signing key in every test application.</summary>
+    public static readonly LumoAuth.Jose.JwtSigningKey SigningKey = LumoAuth.Jose.JwtSigningKey.Generate("ES256", "key-1");
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Name, string Issuer), string> Tokens = new();
+
+    /// <summary>
+    /// A signed access token for one of the test callers (<c>user-token</c>, <c>admin-token</c>, <c>agent-token</c>). Its
+    /// audience is this API and the organization's issuer, so LumoAuth's own API accepts it too. Another name is
+    /// returned unchanged: an opaque token, which the bearer scheme refuses.
+    /// </summary>
+    public static string Jwt(string name, string issuer = TestIssuer.IssuerUrl) => Tokens.GetOrAdd((name, issuer), key =>
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var claims = new Dictionary<string, object?>
+        {
+            ["iss"] = key.Issuer, ["aud"] = new[] { Audience, key.Issuer }, ["iat"] = now, ["exp"] = now + 3600, ["client_id"] = "client_abc",
+        };
+        switch (key.Name)
+        {
+            case "user-token":
+                claims["sub"] = "u1"; claims["email"] = "ada@acme.com"; claims["roles"] = new[] { "member" }; claims["scope"] = "orders:read abac:read";
+                break;
+            case "admin-token":
+                claims["sub"] = "u-admin"; claims["email"] = "admin@acme.com"; claims["roles"] = new[] { "admin" }; claims["scope"] = "orders:read";
+                break;
+            case "agent-token":
+                claims["sub"] = "agent_a1"; claims["is_agent"] = true; claims["capabilities"] = new[] { "web:search" }; claims["scope"] = "agent:act";
+                break;
+            default:
+                return key.Name;
+        }
+        return SigningKey.CreateJwt(new Dictionary<string, object?> { ["typ"] = "at+jwt" }, claims);
+    });
+
+    /// <summary>The token of a test caller for this application's issuer.</summary>
+    public string Token(string name) => Jwt(name, App.Services.GetRequiredService<LumoAuthClient>().Issuer);
+
     public FakeServer Server { get; }
 
     public WebApplication App { get; }
@@ -37,6 +77,7 @@ public sealed class TestApp : IAsyncDisposable
             ["LumoAuth:BaseUrl"] = Url,
             ["LumoAuth:OrgId"] = "acme",
             ["LumoAuth:ApiKey"] = "test-key",
+            ["LumoAuth:Audience"] = Audience,
         };
         foreach (var (k, v) in extraConfig ?? new()) { config[k] = v; }
         builder.Configuration.AddInMemoryCollection(config);
@@ -71,18 +112,26 @@ public sealed class TestApp : IAsyncDisposable
 
     private void StubServer()
     {
-        Server.On("/orgs/acme/api/v1/oauth/userinfo", request => request.Header("Authorization") switch
+        Server.On("/orgs/acme/api/v1/oauth/userinfo", request =>
         {
-            "Bearer admin-token" => Reply.Json(new { sub = "u-admin", email = "admin@acme.com", roles = new[] { "admin" } }),
-            "Bearer user-token" => Reply.Json(new { sub = "u1", email = "ada@acme.com", roles = new[] { "member" } }),
-            "Bearer agent-token" => Reply.Json(new { sub = "agent:1", agent_id = "a1", capabilities = new[] { "web:search" } }),
-            _ => Reply.Json(401, new { error = "invalid_token" }),
+            var authorization = request.Header("Authorization");
+            if (authorization == "Bearer " + Jwt("admin-token"))
+            {
+                return Reply.Json(new { sub = "u-admin", email = "admin@acme.com", roles = new[] { "admin" }, name = "Admin" });
+            }
+            if (authorization == "Bearer " + Jwt("user-token"))
+            {
+                return Reply.Json(new { sub = "u1", email = "ada@acme.com", roles = new[] { "member", "ROLE_TENANT_ROLE_EDITOR" }, name = "Ada" });
+            }
+            return Reply.Json(401, new { error = "invalid_token" });
         });
         Server.On("/api/v1/authz/check", request =>
         {
             var body = request.Json();
             var permission = body.GetProperty("permission").GetString();
-            var allowed = permission == "document.edit" && request.Header("Authorization") == "Bearer user-token";
+            var asUser = request.Header("Authorization") == "Bearer " + Jwt("user-token");
+            var forUser = request.Header("X-API-Key") == "test-key" && body.TryGetProperty("subject", out var subject) && subject.GetProperty("id").GetString() == "u1";
+            var allowed = permission == "document.edit" && (asUser || forUser);
             return Reply.Json(new { allowed, permission });
         });
         Server.On("/api/v1/authz/check-any", request => Reply.Json(new { allowed = request.Json().GetProperty("permissions").EnumerateArray().Any(p => p.GetString() == "document.edit") }));
@@ -105,15 +154,21 @@ public sealed class TestApp : IAsyncDisposable
             id_token_signing_alg_values_supported = new[] { "RS256" },
             code_challenge_methods_supported = new[] { "S256" },
         }));
-        Server.On("/orgs/acme/api/v1/.well-known/jwks.json", Reply.Json(new { keys = Array.Empty<object>() }));
+        Server.On("/orgs/acme/api/v1/.well-known/jwks.json", Reply.Json(new { keys = new[] { SigningKey.PublicJwk } }));
+        Server.On("/api/v1/.well-known/jwks.json", Reply.Json(new { keys = new[] { SigningKey.PublicJwk } }));
     }
 
-    public Task<HttpResponseMessage> GetAsync(string path, string? token = null)
+    /// <summary>A GET request. <paramref name="token"/> is the name of a test caller (see <see cref="Jwt"/>) or a raw token.</summary>
+    public Task<HttpResponseMessage> GetAsync(string path, string? token = null, string scheme = "Bearer", string? dpop = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Get, path);
         if (token is not null)
         {
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            request.Headers.TryAddWithoutValidation("Authorization", scheme + " " + Token(token));
+        }
+        if (dpop is not null)
+        {
+            request.Headers.TryAddWithoutValidation("DPoP", dpop);
         }
         return Client.SendAsync(request);
     }

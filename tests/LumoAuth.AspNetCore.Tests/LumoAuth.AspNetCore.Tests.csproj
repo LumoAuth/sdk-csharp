@@ -20,6 +20,7 @@
     <Compile Include="../LumoAuth.Tests/Support/ContractFiles.cs" Link="Support/ContractFiles.cs" />
     <!-- And the signing helpers of the token tests (an issuer's key, JWT reading). -->
     <Compile Include="../LumoAuth.Tests/Support/Tokens.cs" Link="Support/Tokens.cs" />
+    <Compile Include="../LumoAuth.Tests/Support/ManualTimeProvider.cs" Link="Support/ManualTimeProvider.cs" />
   </ItemGroup>
 
 </Project>

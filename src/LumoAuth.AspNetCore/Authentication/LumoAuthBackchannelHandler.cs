@@ -193,3 +193,21 @@ internal sealed class LumoAuthBackchannelHandler : DelegatingHandler
         }
     }
 }
+
+/// <summary>
+/// Puts the W3C <c>traceparent</c> header on the requests that the OpenID Connect handler sends to LumoAuth (discovery,
+/// keys, pushed request, token, UserInfo). The value continues <c>Activity.Current</c>, which is the request that the
+/// application serves, and is a new trace when there is none. A valid header that a request already carries is kept.
+/// </summary>
+internal sealed class LumoAuthTraceHandler : DelegatingHandler
+{
+    public LumoAuthTraceHandler(HttpMessageHandler inner) : base(inner)
+    {
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        TraceContext.Apply(request);
+        return base.SendAsync(request, cancellationToken);
+    }
+}

@@ -31,9 +31,9 @@ public sealed class ZanzibarResource
     }
 
     /// <summary>Whether the relationship holds, directly or by inheritance.</summary>
-    public async Task<bool> CheckAsync(string @object, string relation, string subject, CancellationToken cancellationToken = default)
+    public Task<bool> CheckAsync(string @object, string relation, string subject, CancellationToken cancellationToken = default)
     {
-        return (await CheckDetailedAsync(@object, relation, subject, cancellationToken).ConfigureAwait(false)).Allowed;
+        return UnreadableAnswer.IsFalse(CheckDetailedAsync(@object, relation, subject, cancellationToken), check => check.Allowed);
     }
 
     public async Task<ZanzibarCheck> CheckDetailedAsync(string @object, string relation, string subject, CancellationToken cancellationToken = default)
@@ -50,14 +50,14 @@ public sealed class ZanzibarResource
             ["subject"] = subject,
         };
         return await _http.CallAsync<ZanzibarCheck>(Routes.ZanzibarCheck, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false)
-               ?? throw new LumoAuthValidationException("the relationship check returned no body");
+               ?? throw UnreadableAnswer.Error("the relationship check returned no body");
     }
 
     /// <summary>
     /// The full userset tree for <c>object#relation</c>: every subject that satisfies the relation,
     /// including those reached through namespace rewrites.
     /// <para>Expansion always reveals other subjects, so the server requires the oracle privilege
-    /// (the <c>authz.check</c> permission or the <c>authz:check</c> scope); a token that can only
+    /// (the <c>authz:check</c> scope); a token that can only
     /// check itself gets a 403.</para>
     /// </summary>
     public async Task<ZanzibarUsersetNode> ExpandAsync(string @object, string relation, CancellationToken cancellationToken = default)

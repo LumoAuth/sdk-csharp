@@ -18,7 +18,16 @@ public sealed record CreateTaskRequest
     /// <summary>The user's email when the agent acts for someone.</summary>
     public string? OnBehalfOf { get; init; }
 
+    /// <summary>
+    /// The ID of an open task of the same agent, when the new task is one step of it. LumoAuth then links the two
+    /// tasks, and the audit log shows the step under its parent.
+    /// </summary>
+    public string? ParentTaskId { get; init; }
+
     public static CreateTaskRequest Named(string name) => new() { Name = name };
+
+    /// <summary>The same request as a step of an open task.</summary>
+    public CreateTaskRequest ChildOf(string parentTaskId) => this with { ParentTaskId = parentTaskId };
 
     public CreateTaskRequest OfType(string type) => this with { Type = type };
 
@@ -34,6 +43,10 @@ public sealed record CreateTaskRequest
         if (!string.IsNullOrWhiteSpace(Type))
         {
             body["type"] = Type;
+        }
+        if (!string.IsNullOrWhiteSpace(ParentTaskId))
+        {
+            body["parent_task_id"] = ParentTaskId;
         }
         if (!string.IsNullOrWhiteSpace(OnBehalfOf))
         {
@@ -75,6 +88,9 @@ public sealed record JitTask : IRawPayload<JitTask>
     [JsonPropertyName("task_id")] public string TaskId { get; init; } = "";
     [JsonPropertyName("caep_session_id")] public string? CaepSessionId { get; init; }
     [JsonPropertyName("expires_at")] public DateTimeOffset? ExpiresAt { get; init; }
+
+    /// <summary>The task that this task is a step of, or null.</summary>
+    [JsonPropertyName("parent_task_id")] public string? ParentTaskId { get; init; }
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public JitTask WithRaw(JsonElement raw) => this with { Raw = raw };
@@ -159,4 +175,112 @@ public sealed record JitRequest : IRawPayload<JitRequest>
     public bool IsApproved => Status == StatusApproved;
     public bool IsPending => Status == StatusPending;
     public bool IsDenied => Status == StatusDenied;
+}
+
+/// <summary>
+/// What one use of a JIT grant is redeemed for (<c>Jit.RedeemAsync</c>). There are two forms: the JIT token as the
+/// credential (<see cref="WithToken"/>), or the agent's own credential with the ID of the grant (<see cref="ForGrant"/>).
+/// The SDK sends only the members that you set.
+/// </summary>
+public sealed record JitRedeemRequest
+{
+    /// <summary>The JIT token, as the credential of the request. The client's own credential is not sent with it.</summary>
+    public string? Token { get; init; }
+
+    /// <summary>The ID of the grant. Required without <see cref="Token"/>.</summary>
+    public string? GrantId { get; init; }
+
+    /// <summary>The digest of the call that is about to run: 64 lower-case hex characters (<see cref="CallDigest"/>).</summary>
+    public string? CallSha256 { get; init; }
+
+    /// <summary>The call that is about to run, in place of <see cref="CallSha256"/>: the SDK computes the digest. The arguments are never sent.</summary>
+    public ActionCall? Call { get; init; }
+
+    /// <summary>The amount of this use as a decimal string, for example <c>"50.00"</c>. It is text because a binary number can change the amount.</summary>
+    public string? Amount { get; init; }
+
+    /// <summary>The ISO 4217 code of the currency in capital letters, for example <c>USD</c>. Required with <see cref="Amount"/>.</summary>
+    public string? Currency { get; init; }
+
+    /// <summary>A redemption with the JIT token as the credential. The code that received the token calls it.</summary>
+    public static JitRedeemRequest WithToken(string jitToken) => new() { Token = jitToken };
+
+    /// <summary>A redemption by the agent itself, with its own credential and the ID of the grant.</summary>
+    public static JitRedeemRequest ForGrant(string grantId) => new() { GrantId = grantId };
+
+    internal Dictionary<string, object?> ToBody()
+    {
+        if (string.IsNullOrWhiteSpace(Token) && string.IsNullOrWhiteSpace(GrantId))
+        {
+            throw new LumoAuthValidationException("a redemption needs the JIT token (JitRedeemRequest.WithToken) or the ID of the grant (JitRedeemRequest.ForGrant)");
+        }
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(GrantId))
+        {
+            body["grant_id"] = GrantId;
+        }
+        if (ActionCall.DigestToSend(CallSha256, Call) is { } digest)
+        {
+            body["call_sha256"] = digest;
+        }
+        if (!string.IsNullOrEmpty(Amount))
+        {
+            if (string.IsNullOrEmpty(Currency))
+            {
+                throw new LumoAuthValidationException("Currency is required with Amount");
+            }
+            body["amount"] = Amount;
+        }
+        if (!string.IsNullOrEmpty(Currency))
+        {
+            if (Currency.Length != 3 || !Currency.All(c => c is >= 'A' and <= 'Z'))
+            {
+                throw new LumoAuthValidationException("Currency is an ISO 4217 code of three capital letters, for example USD");
+            }
+            body["currency"] = Currency;
+        }
+        return body;
+    }
+
+    // The token is a credential: a debug form shows only that it is there.
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Token = ").Append(ModelHelpers.Presence(Token)).Append(", GrantId = ").Append(GrantId)
+            .Append(", CallSha256 = ").Append(CallSha256).Append(", Call = ").Append(Call)
+            .Append(", Amount = ").Append(Amount).Append(", Currency = ").Append(Currency);
+        return true;
+    }
+}
+
+/// <summary>One redeemed use of a JIT grant. It exists only when LumoAuth confirmed the redemption.</summary>
+public sealed record JitRedemption
+{
+    public string? GrantId { get; init; }
+
+    public string? AgentId { get; init; }
+
+    public string? TaskId { get; init; }
+
+    /// <summary>The facts of the grant as LumoAuth stored them.</summary>
+    public JsonElement? AuthorizationDetails { get; init; }
+
+    public string? CallSha256 { get; init; }
+
+    /// <summary>The amount of this use, as LumoAuth answered it.</summary>
+    public string? Amount { get; init; }
+
+    public string? Currency { get; init; }
+
+    /// <summary>The number of this use: 1 for the first.</summary>
+    public int? Use { get; init; }
+
+    public int? MaxUses { get; init; }
+
+    public int? UsesRemaining { get; init; }
+
+    /// <summary>The time until which the grant can be redeemed.</summary>
+    public DateTimeOffset? ExpiresAt { get; init; }
+
+    /// <summary>LumoAuth's full answer.</summary>
+    public JsonElement Raw { get; init; }
 }

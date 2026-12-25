@@ -20,6 +20,8 @@ public static class ErrorCodes
     public const string ApprovalTimeout = "APPROVAL_TIMEOUT";
     public const string ApprovalNotDelivered = "APPROVAL_NOT_DELIVERED";
     public const string BudgetExceeded = "BUDGET_EXCEEDED";
+    public const string LimitExceeded = "LIMIT_EXCEEDED";
+    public const string TooManyPendingApprovals = "TOO_MANY_PENDING_APPROVALS";
 
     /// <summary>The default code for an HTTP status, used when the response body names none.</summary>
     public static string ForStatus(int status) => status switch

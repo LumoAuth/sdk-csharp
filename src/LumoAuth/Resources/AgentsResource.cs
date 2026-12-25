@@ -75,7 +75,7 @@ public sealed class AgentsResource
         }
         var request = ApiRequest.Json(body).Header("traceparent", options?.TraceparentHeader());
         return await _http.CallAsync<AgentAskResult>(Routes.AgentsAsk, null, request, cancellationToken).ConfigureAwait(false)
-               ?? throw new LumoAuthValidationException("the ask endpoint returned no body");
+               ?? throw UnreadableAnswer.Error("the ask endpoint returned no body");
     }
 
     /// <summary><see cref="AskAsync(string, object?, CancellationToken)"/> reduced to a boolean.</summary>
@@ -83,9 +83,9 @@ public sealed class AgentsResource
         => IsAllowedAsync(action, context, null, cancellationToken);
 
     /// <summary><see cref="AskAsync(string, object?, AgentCallOptions?, CancellationToken)"/> reduced to a boolean.</summary>
-    public async Task<bool> IsAllowedAsync(string action, object? context, AgentCallOptions? options, CancellationToken cancellationToken = default)
+    public Task<bool> IsAllowedAsync(string action, object? context, AgentCallOptions? options, CancellationToken cancellationToken = default)
     {
-        return (await AskAsync(action, context, options, cancellationToken).ConfigureAwait(false)).Allowed;
+        return UnreadableAnswer.IsFalse(AskAsync(action, context, options, cancellationToken), decision => decision.Allowed);
     }
 
     // ── Token vault ───────────────────────────────────────────────────
@@ -143,9 +143,14 @@ public sealed class AgentsResource
     public async Task<WorkloadAttestation> AttestAsync(WorkloadAttestationRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (string.IsNullOrWhiteSpace(request.AgentId) || string.IsNullOrWhiteSpace(request.AttestationToken))
+        var agentId = LumoAuthOptions.FirstNonBlank(request.AgentId, LumoAuthOptions.Env(LumoAuthEnvironment.AgentId));
+        if (agentId is null)
         {
-            throw new LumoAuthValidationException("the agent ID and the attestation token are required");
+            throw new LumoAuthValidationException($"the agent ID is required: pass it, or set {LumoAuthEnvironment.AgentId}");
+        }
+        if (string.IsNullOrWhiteSpace(request.AttestationToken))
+        {
+            throw new LumoAuthValidationException("the attestation token is required");
         }
         var body = new Dictionary<string, object?>(StringComparer.Ordinal) { ["attestation_token"] = request.AttestationToken };
         var scope = ModelHelpers.JoinScopes(request.Scopes.Where(s => !string.IsNullOrWhiteSpace(s)));
@@ -153,7 +158,7 @@ public sealed class AgentsResource
         {
             body["scope"] = scope;
         }
-        var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["agentId"] = request.AgentId };
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["agentId"] = agentId };
         var result = await _http.CallAsync<WorkloadAttestation>(Routes.AgentsAttest, parameters, ApiRequest.Json(body).NoAuth().WithDpopProof(), cancellationToken).ConfigureAwait(false);
         if (result is null || string.IsNullOrWhiteSpace(result.AccessToken))
         {
@@ -204,6 +209,122 @@ public sealed class AgentsResource
         ArgumentNullException.ThrowIfNull(request);
         return await _http.CallAsync<AgentRegistration>(Routes.AgentsRegister, null, ApiRequest.Json(request.ToBody()), cancellationToken).ConfigureAwait(false)
                ?? throw new LumoAuthValidationException("the register endpoint returned no body");
+    }
+
+    /// <summary>
+    /// Tells LumoAuth which tool calls the agent made and how each was decided. LumoAuth writes one audit entry for
+    /// each receipt. The SDK sends receipts only when you call this method. It checks every receipt before the first
+    /// request, sends a list of more than 50 in requests of 50, in order, and returns the number that LumoAuth
+    /// recorded. A failed request is not repeated and nothing is queued. Agent credentials only.
+    /// </summary>
+    /// <exception cref="LumoAuthValidationException">A receipt breaks a rule (before any request), or an answer does not say how many receipts were recorded.</exception>
+    public async Task<int> ReportToolCallsAsync(IEnumerable<ToolCallReceipt> receipts, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(receipts);
+        var calls = receipts.Select(receipt => (receipt ?? throw new LumoAuthValidationException("a receipt in the list is null")).ToBody()).ToList();
+        var recorded = 0;
+        for (var start = 0; start < calls.Count; start += ToolCallReceipt.MaxPerRequest)
+        {
+            var body = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["calls"] = calls.GetRange(start, Math.Min(ToolCallReceipt.MaxPerRequest, calls.Count - start)),
+            };
+            var answer = await _http.CallElementAsync(Routes.AgentsReportToolCalls, null, ApiRequest.Json(body), cancellationToken).ConfigureAwait(false);
+            if (answer is not { ValueKind: System.Text.Json.JsonValueKind.Object } read
+                || !read.TryGetProperty("recorded", out var count) || count.ValueKind != System.Text.Json.JsonValueKind.Number || !count.TryGetInt32(out var number) || number < 0)
+            {
+                throw UnreadableAnswer.Error("the tool-call answer does not say how many receipts were recorded");
+            }
+            recorded += number;
+        }
+        return recorded;
+    }
+
+    // ── Enrollment by code ────────────────────────────────────────────
+
+    /// <summary>
+    /// Starts an enrollment: the agent sends its public key and the capabilities that it asks for, and gets a code for
+    /// a person to approve. The request carries no credential. <c>LumoAgent.EnrollAsync</c> runs the whole flow; call this
+    /// method only when your program shows the code in its own interface.
+    /// <para>The answer's <see cref="EnrollmentStart.EnrollmentCode"/> is a secret: pass it to
+    /// <see cref="PollEnrollmentAsync"/> and nowhere else.</para>
+    /// </summary>
+    /// <exception cref="LumoAuthValidationException">The request is not valid (checked before any request), or LumoAuth registered another key than the one sent.</exception>
+    public async Task<EnrollmentStart> StartEnrollmentAsync(StartEnrollmentRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var body = request.ToBody();
+        var answer = await _http.CallAsync<EnrollmentStart>(Routes.AgentsStartEnrollment, null, ApiRequest.Json(body).NoAuth().WithoutDefaultHeaders(), cancellationToken).ConfigureAwait(false)
+                     ?? throw UnreadableAnswer.Error("the enrollment endpoint returned no body");
+        if (string.IsNullOrWhiteSpace(answer.EnrollmentCode) || string.IsNullOrWhiteSpace(answer.UserCode) || string.IsNullOrWhiteSpace(answer.VerificationUri))
+        {
+            throw new LumoAuthValidationException("the enrollment answer has no code or no link, so the enrollment cannot go on");
+        }
+        var own = KeyFingerprint(request.PublicJwk.Thumbprint());
+        if (!string.Equals(own, answer.KeyFingerprint, StringComparison.Ordinal))
+        {
+            throw new LumoAuthValidationException(
+                $"LumoAuth did not register the key of this machine: the fingerprint here is {own}, and the answer names another one. The enrollment stops, and nothing is stored");
+        }
+        return answer;
+    }
+
+    /// <summary>
+    /// Asks once whether a person approved the enrollment. A result that is not complete says how to go on:
+    /// <see cref="EnrollmentPoll.StatusPending"/> means poll again after the interval, and
+    /// <see cref="EnrollmentPoll.StatusSlowDown"/> means add five seconds to the interval first. LumoAuth delivers the
+    /// complete result once. The request carries no credential.
+    /// </summary>
+    /// <exception cref="LumoAuthApprovalDeniedException">The person denied the enrollment.</exception>
+    /// <exception cref="LumoAuthApprovalTimeoutException">The enrollment code expired.</exception>
+    /// <exception cref="LumoAuthValidationException">The answer has no agent ID, issuer or token endpoint.</exception>
+    public async Task<EnrollmentPoll> PollEnrollmentAsync(string enrollmentCode, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(enrollmentCode))
+        {
+            throw new LumoAuthValidationException("enrollmentCode is required: it is the EnrollmentCode of the start answer");
+        }
+        var body = new Dictionary<string, object?>(StringComparer.Ordinal) { ["enrollment_code"] = enrollmentCode };
+        EnrollmentResult? result;
+        try
+        {
+            result = await _http.CallAsync<EnrollmentResult>(Routes.AgentsPollEnrollment, null, ApiRequest.Json(body).NoAuth().WithoutDefaultHeaders(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (LumoAuthApiException e) when (e.StatusCode == 400 && e.Code == EnrollmentPoll.StatusPending)
+        {
+            return new EnrollmentPoll { Status = EnrollmentPoll.StatusPending };
+        }
+        catch (LumoAuthApiException e) when (e.StatusCode == 400 && e.Code == EnrollmentPoll.StatusSlowDown)
+        {
+            return new EnrollmentPoll { Status = EnrollmentPoll.StatusSlowDown };
+        }
+        catch (LumoAuthApiException e) when (e.StatusCode == 400 && e.Code == "access_denied")
+        {
+            throw new LumoAuthApprovalDeniedException("the enrollment was denied on the approval page", "access_denied", e);
+        }
+        catch (LumoAuthApiException e) when (e.StatusCode == 400 && e.Code == "expired_token")
+        {
+            throw new LumoAuthApprovalTimeoutException("the enrollment code expired before a person approved it. Start the enrollment again", "expired_token", e);
+        }
+        if (result is null || string.IsNullOrWhiteSpace(result.AgentId) || string.IsNullOrWhiteSpace(result.Issuer) || string.IsNullOrWhiteSpace(result.TokenEndpoint))
+        {
+            throw new LumoAuthValidationException("the enrollment answer has no agent_id, issuer or token_endpoint, so it is not an identity. Nothing is stored");
+        }
+        return new EnrollmentPoll { Status = EnrollmentPoll.StatusComplete, Result = result };
+    }
+
+    /// <summary>
+    /// The fingerprint of a key as the approval page shows it: the first 16 characters of the RFC 7638 thumbprint in
+    /// four groups of four, joined by <c>-</c>.
+    /// </summary>
+    public static string KeyFingerprint(string thumbprint)
+    {
+        ArgumentNullException.ThrowIfNull(thumbprint);
+        if (thumbprint.Length < 16)
+        {
+            throw new LumoAuthValidationException("a key thumbprint has at least 16 characters");
+        }
+        return string.Join('-', thumbprint[..4], thumbprint[4..8], thumbprint[8..12], thumbprint[12..16]);
     }
 
     /// <summary>The agent's claims from the UserInfo endpoint: capabilities and the budget policy.</summary>

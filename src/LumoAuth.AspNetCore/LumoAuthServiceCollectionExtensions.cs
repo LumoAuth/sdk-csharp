@@ -42,9 +42,13 @@ public static class LumoAuthServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(configuration);
         var section = Section(configuration);
         services.Configure<LumoAuthOptions>(section);
+        // The bearer scheme reads its audience (LumoAuth:Audience) from the same section.
+        services.TryAddSingleton(new Authentication.LumoAuthConfigurationSection(section, configuration));
         var builder = AddLumoAuthCore(services);
         var agent = section.GetSection("Agent");
-        if (agent.Exists() || Environment.GetEnvironmentVariable(LumoAgentOptions.EnvClientId) is { Length: > 0 })
+        // An agent is registered when the section exists, or when a standard name gives it an ID or a credential.
+        var flat = new LumoAuthFlatConfiguration(configuration, null);
+        if (agent.Exists() || AgentNames.Any(name => flat.Get(name) is not null))
         {
             builder.AddAgent(agent);
         }
@@ -71,12 +75,43 @@ public static class LumoAuthServiceCollectionExtensions
     }
 
     /// <summary>Registers the SDK configured from environment variables alone.</summary>
-    public static LumoAuthBuilder AddLumoAuth(this IServiceCollection services) => AddLumoAuth(services, _ => { });
+    public static LumoAuthBuilder AddLumoAuth(this IServiceCollection services)
+    {
+        var builder = AddLumoAuth(services, _ => { });
+        if (AgentNames.Any(name => LumoAuthEnvironment.Get(name) is not null))
+        {
+            builder.AddAgent();
+        }
+        return builder;
+    }
+
+    /// <summary>The standard names that register a <see cref="LumoAgent"/> when one of them has a value.</summary>
+    private static readonly string[] AgentNames =
+    {
+        LumoAuthEnvironment.AgentClientId, LumoAuthEnvironment.AgentClientSecret, LumoAuthEnvironment.AgentPrivateKey, LumoAuthEnvironment.AgentApiKey,
+    };
 
     private static LumoAuthBuilder AddLumoAuthCore(IServiceCollection services)
     {
         services.AddOptions();
-        services.AddHttpClient(LumoAuthDefaults.HttpClientName);
+        // The standard LUMOAUTH_… names fill what the LumoAuth section and the code left unset.
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<LumoAuthOptions>, LumoAuthOptionsFromStandardNames>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<LumoAgentOptions>, LumoAgentOptionsFromStandardNames>());
+        services.AddHttpClient(LumoAuthDefaults.HttpClientName)
+            // No redirect is followed: an API key, a token or a request body never goes on to another server. The
+            // handler that the application configured for this client is kept; only this setting is changed.
+            .ConfigurePrimaryHttpMessageHandler((handler, _) =>
+            {
+                switch (handler)
+                {
+                    case SocketsHttpHandler sockets:
+                        sockets.AllowAutoRedirect = false;
+                        break;
+                    case HttpClientHandler client:
+                        client.AllowAutoRedirect = false;
+                        break;
+                }
+            });
         services.AddHttpContextAccessor();
         services.TryAddSingleton(sp =>
         {
@@ -87,7 +122,38 @@ public static class LumoAuthServiceCollectionExtensions
         services.TryAddScoped<ILumoAuthorization, LumoAuthorization>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IAuthorizationHandler, LumoAuthAuthorizationHandler>());
         services.TryAddSingleton<IAuthorizationPolicyProvider, LumoAuthPolicyProvider>();
+        WrapAuthorizationResultHandler(services);
         return new LumoAuthBuilder(services);
+    }
+
+    /// <summary>
+    /// Puts <see cref="LumoAuthAuthorizationResultHandler"/> around the result handler that is registered so far, or
+    /// around ASP.NET Core's own. It answers 503 or 502 when a LumoAuth check gave no decision, and passes every other
+    /// result on. A later <c>AddAuthorization</c> does not replace it.
+    /// </summary>
+    private static void WrapAuthorizationResultHandler(IServiceCollection services)
+    {
+        if (services.Any(d => d.ServiceType == typeof(WrappedAuthorizationResultHandler)))
+        {
+            return;
+        }
+        var resultHandler = typeof(Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler);
+        var previous = services.LastOrDefault(d => d.ServiceType == resultHandler && !d.IsKeyedService);
+        if (previous is not null)
+        {
+            services.Remove(previous);
+        }
+        services.Add(new ServiceDescriptor(
+            typeof(WrappedAuthorizationResultHandler),
+            sp => new WrappedAuthorizationResultHandler(
+                previous is null
+                    ? new Microsoft.AspNetCore.Authorization.Policy.AuthorizationMiddlewareResultHandler()
+                    : (Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler)(previous.ImplementationInstance
+                        ?? previous.ImplementationFactory?.Invoke(sp)
+                        ?? ActivatorUtilities.CreateInstance(sp, previous.ImplementationType!))),
+            previous?.Lifetime ?? ServiceLifetime.Singleton));
+        services.AddTransient<Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler>(
+            sp => new LumoAuthAuthorizationResultHandler(sp.GetRequiredService<WrappedAuthorizationResultHandler>().Handler));
     }
 
     internal static HttpClient? ResolveHttpClient(IServiceProvider sp, bool skipCertValidation)
@@ -115,7 +181,12 @@ public sealed class LumoAuthBuilder
 
     public IServiceCollection Services { get; }
 
-    /// <summary>Registers a singleton <see cref="LumoAgent"/> from the <c>LumoAuth:Agent</c> section (or the <c>AGENT_CLIENT_ID</c> / <c>AGENT_CLIENT_SECRET</c> variables).</summary>
+    /// <summary>
+    /// Registers a singleton <see cref="LumoAgent"/> from the <c>LumoAuth:Agent</c> section. What the section leaves
+    /// unset comes from the standard names (<c>LUMOAUTH_AGENT_CLIENT_ID</c>, <c>LUMOAUTH_AGENT_CLIENT_SECRET</c>,
+    /// <c>LUMOAUTH_AGENT_PRIVATE_KEY</c>, <c>LUMOAUTH_AGENT_API_KEY</c>), and without any credential the agent loads
+    /// its stored enrollment.
+    /// </summary>
     public LumoAuthBuilder AddAgent(IConfiguration? section = null)
     {
         if (section is not null)

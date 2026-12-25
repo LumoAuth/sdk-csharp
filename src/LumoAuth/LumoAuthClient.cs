@@ -38,15 +38,15 @@ public sealed class LumoAuthClient : IDisposable
         ArgumentNullException.ThrowIfNull(options);
         var config = options.ToTransportConfig();
         var hasClientCredentials = !string.IsNullOrWhiteSpace(options.ClientId) && !string.IsNullOrWhiteSpace(options.ClientSecret);
-        if (!options.CredentialOptional && config.ApiKey is null && config.TokenProvider is null && !hasClientCredentials)
+        if (!options.CredentialOptional && config.ApiKey is null && config.TokenProvider is null && config.AgentApiKey is null && !hasClientCredentials)
         {
             throw new LumoAuthConfigException(
                 "a credential is required: set ApiKey (or LUMOAUTH_API_KEY), AccessToken, TokenProvider, ClientId with ClientSecret, or CredentialOptional");
         }
-        _clientId = options.ClientId;
-        _clientSecret = options.ClientSecret;
+        _clientId = LumoAuthOptions.FirstNonBlank(options.ClientId, LumoAuthOptions.Env(LumoAuthOptions.EnvClientId));
+        _clientSecret = LumoAuthOptions.FirstNonBlank(options.ClientSecret, LumoAuthOptions.Env(LumoAuthOptions.EnvClientSecret));
         _http = new HttpTransport(config);
-        Auth = new AuthResource(_http);
+        Auth = new AuthResource(_http, _clientId, _clientSecret);
         Permissions = new PermissionsResource(_http);
         Zanzibar = new ZanzibarResource(_http);
         Abac = new AbacResource(_http);
@@ -181,6 +181,13 @@ public sealed class LumoAuthClient : IDisposable
     /// </summary>
     public async Task<ApiClientConfig> ApiClientConfigAsync(CancellationToken cancellationToken = default)
     {
+        if (_http.HasAgentApiKey)
+        {
+            // The headers of this answer leave the SDK. A key that does not expire is never handed out.
+            throw new LumoAuthConfigException(
+                "an agent with an API key has no access token for the generated API client. Call LumoAuth through the agent (RequestAsync, RequestJsonAsync), "
+                + "or give the agent a private key or an enrollment");
+        }
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var bearer = await _http.GetBearerTokenAsync(cancellationToken).ConfigureAwait(false);
         if (bearer is not null)

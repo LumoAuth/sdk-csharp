@@ -89,6 +89,7 @@ public sealed class DelegationChain
     public DelegationChain(IConfidentialClient agent, ConsentApplication? application)
     {
         _agent = agent ?? throw new LumoAuthConfigException("an agent is required");
+        (agent as LumoAgent)?.RequireOAuthCredential("DelegationChain");
         _application = application;
         _client = new LumoAuthClient(new LumoAuthOptions
         {
@@ -408,8 +409,9 @@ public sealed class DelegationChain
 
     private static ApiRequest RequestWith(object? body, string bearer)
     {
+        // The delegated token is for the API that the caller names. Nothing else of the client goes there.
         var request = body is null ? ApiRequest.Empty() : ApiRequest.Json(body);
-        return request.Header("Authorization", "Bearer " + bearer);
+        return request.Header("Authorization", "Bearer " + bearer).ForOtherServers();
     }
 
     private ConsentApplication RequireApplication(string what)

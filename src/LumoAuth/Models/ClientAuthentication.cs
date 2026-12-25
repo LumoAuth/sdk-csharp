@@ -115,6 +115,14 @@ public sealed class ClientAuthentication
     /// <summary>A public client: <c>client_id</c> in the form, and no secret.</summary>
     public static ClientAuthentication PublicClient(string clientId) => new(AuthMethod.None, clientId);
 
+    /// <summary>
+    /// An agent of the API key identity type in a token request: the key (<c>agk_…</c>) is the <c>client_id</c>, and
+    /// nothing else is sent. <c>ToString()</c> shows that a key is present, never the key.
+    /// </summary>
+    public static ClientAuthentication AgentApiKey(string apiKey) => new(AuthMethod.None, apiKey) { _clientIdIsSecret = true };
+
+    private bool _clientIdIsSecret;
+
     public AuthMethod Method { get; }
 
     public string ClientId { get; }
@@ -208,5 +216,5 @@ public sealed class ClientAuthentication
     private static string FormEncode(string value) => System.Net.WebUtility.UrlEncode(value);
 
     /// <summary>Without the secret: it shows only as present or absent.</summary>
-    public override string ToString() => $"ClientAuthentication {{ Method = {Method}, ClientId = {ClientId}, ClientSecret = {(_clientSecret is null ? "absent" : "present")} }}";
+    public override string ToString() => $"ClientAuthentication {{ Method = {Method}, ClientId = {(_clientIdIsSecret ? "present" : ClientId)}, ClientSecret = {(_clientSecret is null ? "absent" : "present")} }}";
 }

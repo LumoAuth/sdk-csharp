@@ -52,6 +52,10 @@ public class LumoAuthApiException : LumoAuthException
             case UnauthorizedClient:
             case AccessDenied:
                 return new LumoAuthPermissionDeniedException(statusCode, code, message, body);
+            case LumoAuthLimitExceededException.BodyCode:
+                return new LumoAuthLimitExceededException(statusCode, code, message, body, retryAfter);
+            case LumoAuthTooManyPendingApprovalsException.BodyCode:
+                return new LumoAuthTooManyPendingApprovalsException(statusCode, code, message, body, retryAfter);
         }
         return statusCode switch
         {
@@ -65,6 +69,12 @@ public class LumoAuthApiException : LumoAuthException
 
     /// <summary>The HTTP status of the response, or 0 when the exception was raised locally.</summary>
     public int StatusCode { get; }
+
+    /// <summary>
+    /// The <c>Retry-After</c> header of the answer when it is a whole number of seconds, for every status. The
+    /// integrations copy it to their own 503 answer.
+    /// </summary>
+    internal int? RetryAfterSeconds { get; set; }
 
     /// <summary>The decoded response body: a JSON object/array/value, a string for non-JSON text, null when empty.</summary>
     public JsonElement? Body { get; }
@@ -161,6 +171,76 @@ public class LumoAuthRateLimitException : LumoAuthApiException
 
     /// <summary>How long the server asked the client to wait, when it said.</summary>
     public TimeSpan? RetryAfter { get; }
+
+    /// <summary>The body's <c>retry_after</c> in seconds when it is a number of zero or more, otherwise the value of the header.</summary>
+    private protected static TimeSpan? RetryAfterOf(JsonElement? body, TimeSpan? header)
+    {
+        if (body is { ValueKind: JsonValueKind.Object } answer && answer.TryGetProperty("retry_after", out var seconds)
+            && seconds.ValueKind == JsonValueKind.Number && seconds.TryGetDouble(out var value) && value >= 0 && value <= TimeSpan.MaxValue.TotalSeconds)
+        {
+            return TimeSpan.FromSeconds(value);
+        }
+        return header;
+    }
+
+    private protected static int? WholeNumber(JsonElement? body, string member)
+        => body is { ValueKind: JsonValueKind.Object } answer && answer.TryGetProperty(member, out var value)
+           && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
+}
+
+/// <summary>
+/// A limit rule of the organization refused the use: an answer with the body code <c>limit_exceeded</c>. It is a
+/// <see cref="LumoAuthRateLimitException"/>, so code that catches the rate-limit error keeps working. The message is
+/// LumoAuth's description of the limit. <see cref="LumoAuthRateLimitException.RetryAfter"/> is the time until the
+/// window starts again, and it is null for a limit per task. The SDK never repeats the request by itself.
+/// </summary>
+public class LumoAuthLimitExceededException : LumoAuthRateLimitException
+{
+    /// <summary>The body code of the refusal.</summary>
+    public const string BodyCode = "limit_exceeded";
+
+    public LumoAuthLimitExceededException(int statusCode, string? code, string message, JsonElement? body, TimeSpan? retryAfter)
+        : base(statusCode, code, message, body, RetryAfterOf(body, retryAfter))
+    {
+        Limit = body is { ValueKind: JsonValueKind.Object } answer && answer.TryGetProperty("limit", out var limit) && limit.ValueKind == JsonValueKind.Object ? limit : null;
+    }
+
+    /// <summary>The <c>limit</c> object of the answer, unchanged: the rule, its window and what is used. Null when the answer has none.</summary>
+    public JsonElement? Limit { get; }
+
+    /// <summary>The ID of the limit rule (<c>limit.limit_id</c>), when the answer names it.</summary>
+    public string? LimitId => Text("limit_id") ?? Text("id");
+
+    private string? Text(string member)
+        => Limit is { } limit && limit.TryGetProperty(member, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+}
+
+/// <summary>
+/// Too many approval requests already wait for a person: an answer with the body code
+/// <c>too_many_pending_approvals</c>. It is a <see cref="LumoAuthRateLimitException"/>. The message is LumoAuth's
+/// description. Wait until a person answered a waiting request; the SDK never repeats the request by itself.
+/// </summary>
+public class LumoAuthTooManyPendingApprovalsException : LumoAuthRateLimitException
+{
+    /// <summary>The body code of the refusal.</summary>
+    public const string BodyCode = "too_many_pending_approvals";
+
+    public LumoAuthTooManyPendingApprovalsException(int statusCode, string? code, string message, JsonElement? body, TimeSpan? retryAfter)
+        : base(statusCode, code, message, body, RetryAfterOf(body, retryAfter))
+    {
+        Scope = BodyField("scope");
+        MaxPending = WholeNumber(body, "max_pending");
+        Pending = WholeNumber(body, "pending");
+    }
+
+    /// <summary>What the count is for, as LumoAuth answered it: for example <c>agent</c>.</summary>
+    public string? Scope { get; }
+
+    /// <summary>The largest number of requests that may wait.</summary>
+    public int? MaxPending { get; }
+
+    /// <summary>The number of requests that wait now.</summary>
+    public int? Pending { get; }
 }
 
 /// <summary>

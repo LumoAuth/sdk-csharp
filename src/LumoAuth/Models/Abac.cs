@@ -75,7 +75,7 @@ public sealed record AbacMatchedPolicy
 /// <summary>The outcome of evaluating ABAC policies for one resource/action pair.</summary>
 public sealed record AbacDecision : IRawPayload<AbacDecision>
 {
-    [JsonPropertyName("allowed")] public bool Allowed { get; init; }
+    [JsonPropertyName("allowed"), JsonConverter(typeof(StrictTrueConverter))] public bool Allowed { get; init; }
     [JsonPropertyName("reason")] public string? Reason { get; init; }
     [JsonPropertyName("matchedPolicies")] public IReadOnlyList<AbacMatchedPolicy> MatchedPolicies { get; init; } = Array.Empty<AbacMatchedPolicy>();
     [JsonPropertyName("resourceType")] public string? ResourceType { get; init; }

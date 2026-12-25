@@ -11,7 +11,7 @@ namespace LumoAuth.AAuth;
 /// var client = new AAuthClient(new AAuthClientOptions
 /// {
 ///     AgentIdentifier = "https://my-agent.example.com",
-///     PrivateKeyPem = Environment.GetEnvironmentVariable("AGENT_PRIVATE_KEY"),
+///     PrivateKeyPem = aauthPrivateKeyPem,   // from your secret store
 ///     OrgId = "acme-corp",
 /// });
 ///
@@ -303,7 +303,7 @@ public sealed class AAuthClient : IDisposable
         var headers = SignRequest(method, targetUrl, new SignOptions { Body = payload, Authorization = authorization });
         headers["Authorization"] = authorization;
         // Raw, not JSON: the Content-Digest covers these exact bytes.
-        return _http.SendRawAsync(method, targetUrl, ApiRequest.Empty().WithRaw(payload).Headers(headers).NoAuth(), cancellationToken);
+        return _http.SendRawAsync(method, targetUrl, ApiRequest.Empty().WithRaw(payload).Headers(headers).NoAuth().ForOtherServers(), cancellationToken);
     }
 
     // ── Discovery ─────────────────────────────────────────────────────
@@ -326,7 +326,7 @@ public sealed class AAuthClient : IDisposable
     public async Task<IReadOnlyList<AAuthResourceMetadata>> DiscoverResourceAsync(string resourceUrl, CancellationToken cancellationToken = default)
     {
         var target = resourceUrl.TrimEnd('/') + "/.well-known/aauth-resource";
-        var node = await _http.SendElementAsync("GET", target, ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false);
+        var node = await _http.SendElementAsync("GET", target, ApiRequest.Empty().NoAuth().ForOtherServers(), cancellationToken).ConfigureAwait(false);
         return OneOrMany<AAuthResourceMetadata>(node, target);
     }
 
@@ -365,7 +365,7 @@ public sealed class AAuthClient : IDisposable
     {
         var payload = Json.Encode(body);
         var headers = SignRequest("POST", target, new SignOptions { Body = payload, AgentToken = agentToken });
-        return _http.SendElementAsync("POST", target, ApiRequest.Empty().WithRaw(payload).Headers(headers).NoAuth(), cancellationToken);
+        return _http.SendElementAsync("POST", target, ApiRequest.Empty().WithRaw(payload).Headers(headers).NoAuth().ForOtherServers(), cancellationToken);
     }
 
     private static AAuthTokenResponse MapToken(JsonElement? raw)

@@ -110,7 +110,8 @@ internal static class PushedAuthorization
             if (string.IsNullOrEmpty(requestUri))
             {
                 logger?.LogError("LumoAuth refused the pushed authorization request ({Status} {Error}); the sign-in was not started", (int)answer.StatusCode, OAuthError(body));
-                Fail(context);
+                var outage = (int)answer.StatusCode is 429 or >= 500;
+                await FailAsync(context, outage, outage ? answer.Headers.RetryAfter?.Delta : null).ConfigureAwait(false);
                 return;
             }
             properties.Items[RedirectUriItem] = message.RedirectUri;
@@ -122,14 +123,22 @@ internal static class PushedAuthorization
         catch (Exception e) when (e is HttpRequestException or JsonException or TaskCanceledException or UriFormatException or Errors.LumoAuthException)
         {
             logger?.LogError(e, "The pushed authorization request could not be sent; the sign-in was not started");
-            Fail(context);
+            await FailAsync(context, outage: e is HttpRequestException or TaskCanceledException or Errors.LumoAuthNetworkException, null).ConfigureAwait(false);
         }
     }
 
-    private static void Fail(RedirectContext context)
+    /// <summary>Answers 503 when LumoAuth could not answer, and 502 when it refused the application's request.</summary>
+    private static async Task FailAsync(RedirectContext context, bool outage, TimeSpan? retryAfter)
     {
-        context.Response.StatusCode = StatusCodes.Status502BadGateway;
         context.HandleResponse();
+        if (context.HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            return;
+        }
+        var failure = outage
+            ? new Authorization.LumoAuthCheckFailure(StatusCodes.Status503ServiceUnavailable, retryAfter is { } wait ? (int)Math.Min(wait.TotalSeconds, int.MaxValue) : null)
+            : new Authorization.LumoAuthCheckFailure(StatusCodes.Status502BadGateway);
+        await failure.WriteAsync(context.HttpContext).ConfigureAwait(false);
     }
 
     /// <summary>The PAR endpoint of the discovery document, else LumoAuth's own address.</summary>

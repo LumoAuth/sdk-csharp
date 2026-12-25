@@ -16,10 +16,17 @@ public sealed record AgentAskResult : IRawPayload<AgentAskResult>
     /// <summary><see cref="DecidedBy"/>: an explicit ABAC deny decided.</summary>
     public const string DecidedByDenyOverride = "deny_override";
 
-    [JsonPropertyName("allowed")] public bool Allowed { get; init; }
+    [JsonPropertyName("allowed"), JsonConverter(typeof(StrictTrueConverter))] public bool Allowed { get; init; }
     [JsonPropertyName("action")] public string? Action { get; init; }
     [JsonPropertyName("reason")] public string? Reason { get; init; }
     [JsonPropertyName("audit_id")] public string? AuditId { get; init; }
+
+    /// <summary>
+    /// The ID of the action record that LumoAuth wrote for this decision (<c>act_</c> and 24 hex characters), or null
+    /// when the answer has none. Pass it as <see cref="ToolCallReceipt.ActionId"/>, so that the receipt of the call
+    /// and the decision are one record.
+    /// </summary>
+    [JsonPropertyName("action_id")] public string? ActionId { get; init; }
 
     /// <summary>
     /// What made the decision: <see cref="DecidedByCapability"/> (the agent's capabilities), <see cref="DecidedByPdp"/>
@@ -371,31 +378,14 @@ public sealed record AgentCallOptions
     /// <summary>
     /// The W3C <c>traceparent</c> header of the caller's current span, for example
     /// <c>00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01</c>. LumoAuth writes its trace ID into the audit entries
-    /// of the call, so they line up with the agent's own trace. A malformed value throws
-    /// <see cref="LumoAuthValidationException"/> before any request. With <c>System.Diagnostics.Activity</c>, pass
-    /// <c>Activity.Current?.Id</c>.
+    /// of the call, so they line up with the agent's own trace. A value that is not valid is ignored: the SDK then
+    /// takes the client's <c>TraceparentProvider</c>, <c>System.Diagnostics.Activity.Current</c> or a new trace. You
+    /// need this option only for a trace that is not the current <c>Activity</c>. See <see cref="TraceContext"/>.
     /// </summary>
     public string? Traceparent { get; init; }
 
-    private static readonly System.Text.RegularExpressions.Regex TraceparentPattern = new(
-        "^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
-    /// <summary>The header to send, or null; a malformed value throws (W3C Trace Context: version <c>ff</c> and all-zero IDs are invalid).</summary>
-    internal string? TraceparentHeader()
-    {
-        if (Traceparent is null)
-        {
-            return null;
-        }
-        var match = TraceparentPattern.Match(Traceparent);
-        if (!match.Success || match.Groups[1].Value.Equals("ff", StringComparison.OrdinalIgnoreCase)
-            || match.Groups[2].Value.All(c => c == '0') || match.Groups[3].Value.All(c => c == '0'))
-        {
-            throw new LumoAuthValidationException("traceparent must be a W3C trace context header: 00-<32 hex trace id>-<16 hex parent id>-<2 hex flags>");
-        }
-        return Traceparent;
-    }
+    /// <summary>The header value of the call as given. The transport validates it and never sends a value that is not valid.</summary>
+    internal string? TraceparentHeader() => Traceparent;
 }
 
 /// <summary>The answer of <c>ListConnectionsAsync</c>: the calling agent and the token vault connections that it may use.</summary>
@@ -469,6 +459,9 @@ public sealed record ConnectionToken : IRawPayload<ConnectionToken>
 /// <param name="AttestationToken">the workload's OIDC token. Required.</param>
 public sealed record WorkloadAttestationRequest(string AgentId, string AttestationToken)
 {
+    /// <summary>A request for the agent that <c>LUMOAUTH_AGENT_ID</c> names.</summary>
+    public static WorkloadAttestationRequest ForConfiguredAgent(string attestationToken) => new("", attestationToken);
+
     /// <summary>Fewer scope values than the agent's capabilities; each must be covered by a capability (else 400 <c>invalid_scope</c>). Empty: every capability.</summary>
     public IReadOnlyList<string> Scopes { get; init; } = Array.Empty<string>();
 

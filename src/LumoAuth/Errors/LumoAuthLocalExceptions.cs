@@ -25,6 +25,9 @@ public class LumoAuthValidationException : LumoAuthException
 
     /// <summary>Per-field detail when the server supplied it; empty otherwise.</summary>
     public IReadOnlyList<JsonElement> Issues { get; }
+
+    /// <summary>True when the server sent an answer that the SDK could not read. The yes/no helpers answer false then.</summary>
+    internal bool IsUnreadableAnswer { get; init; }
 }
 
 /// <summary>Missing or invalid configuration: no credential, no org ID, an unknown route.</summary>
@@ -58,6 +61,15 @@ public class LumoAuthNetworkException : LumoAuthException
 public class LumoAuthApprovalDeniedException : LumoAuthException
 {
     public LumoAuthApprovalDeniedException(ApprovalResult approval) : base(ErrorCodes.ApprovalDenied, "approval was denied", null)
+    {
+        Approval = approval;
+    }
+
+    /// <summary>
+    /// An answer that is not an approval and that the SDK does not know: a cancelled request, a status of a newer
+    /// server, or an answer without a status. <paramref name="message"/> names the status.
+    /// </summary>
+    public LumoAuthApprovalDeniedException(ApprovalResult approval, string message) : base(ErrorCodes.ApprovalDenied, message, null)
     {
         Approval = approval;
     }

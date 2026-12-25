@@ -269,6 +269,8 @@ public class ResourcesTests
         _server.Queue("/orgs/acme/api/v1/agents/me/approvals/apr_1/status",
             Reply.Json(new { status = "pending" }),
             Reply.Json(new { status = "approved", approved_by = new { user_id = "u-ada" }, responded_at = "2026-10-08T10:00:00Z", impact = "high" }));
+        // RequireAsync redeems the one use of the approval before it returns.
+        _server.On("/orgs/acme/api/v1/agents/me/approvals/apr_1/redeem", Reply.Json(new { redeemed = true, use = 1, max_uses = 1, uses_remaining = 0 }));
         var lumo = Lumo();
         var fast = new WaitOptions(TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(5));
         var request = new ApprovalRequest { TaskId = "t", Reason = "Wire", OnBehalfOf = "ada@acme.com", Impact = ApprovalImpact.High, Meta = new { amount = 4500 } };
@@ -279,6 +281,8 @@ public class ResourcesTests
         Assert.Null(result.ApprovedBy.Email);
         Assert.Equal(ApprovalImpact.High, result.Impact);
         Assert.Equal(new DateTimeOffset(2026, 10, 8, 10, 0, 0, TimeSpan.Zero), result.RespondedAt);
+        Assert.Equal(1, result.Redemption!.Use);
+        Assert.Equal(0, result.UsesRemaining);
         var created = _server.Requests[0].Json();
         Assert.Equal("high", created.GetProperty("impact").GetString());
         Assert.Equal(4500, created.GetProperty("meta").GetProperty("amount").GetInt32());

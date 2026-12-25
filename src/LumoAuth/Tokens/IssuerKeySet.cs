@@ -176,7 +176,7 @@ public sealed class IssuerKeySet
         var transport = _transport ?? new HttpTransport(new HttpTransport.Config(_metadataBase, null, null, null, null, _httpClient, false, null, null));
         try
         {
-            var element = await transport.SendElementAsync("GET", url, ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false);
+            var element = await transport.SendElementAsync("GET", url, ApiRequest.Empty().NoAuth().ForOtherServers(), cancellationToken).ConfigureAwait(false);
             if (typeof(T) == typeof(System.Text.Json.JsonElement?))
             {
                 return (T?)(object?)element;

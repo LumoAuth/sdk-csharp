@@ -88,7 +88,7 @@ public static class Json
         }
         catch (Exception e) when (e is JsonException or NotSupportedException or InvalidOperationException)
         {
-            throw new LumoAuthValidationException($"could not decode the response from {context}: {e.Message}", e);
+            throw UnreadableAnswer.Error($"could not decode the response from {context}: {e.Message}", e);
         }
     }
 
@@ -171,4 +171,33 @@ public static class Json
     }
 
     private static readonly IReadOnlyDictionary<string, JsonElement> EmptyObject = new Dictionary<string, JsonElement>();
+}
+
+/// <summary>
+/// Answers that the SDK cannot read as the expected type. The caller of a detailed call gets a
+/// <see cref="LumoAuthValidationException"/>. The yes/no helpers of the SDK answer false for it: an answer that
+/// cannot be read is never permission.
+/// </summary>
+internal static class UnreadableAnswer
+{
+    /// <summary>The exception for an answer that cannot be read.</summary>
+    public static LumoAuthValidationException Error(string message, Exception? innerException = null)
+        => new(message, innerException) { IsUnreadableAnswer = true };
+
+    /// <summary>
+    /// Reduces a decision to a boolean. True only when <paramref name="decision"/> completed and
+    /// <paramref name="allowed"/> is true for it. An answer that cannot be read is false. Every other error
+    /// (an argument error, an API error, a transport error) is thrown.
+    /// </summary>
+    public static async Task<bool> IsFalse<T>(Task<T> decision, Func<T, bool> allowed)
+    {
+        try
+        {
+            return allowed(await decision.ConfigureAwait(false));
+        }
+        catch (LumoAuthValidationException e) when (e.IsUnreadableAnswer)
+        {
+            return false;
+        }
+    }
 }

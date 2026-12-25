@@ -79,6 +79,61 @@ public sealed class JitResource
     }
 
     /// <summary>
+    /// Redeems one use of a JIT grant. The code that is about to run the action calls it, and runs the action only
+    /// when it returns. LumoAuth counts the use, and it compares the call digest, the amount and the currency with
+    /// the grant, when the grant states them.
+    /// <code>
+    /// // The API that received the JIT token: the token is the credential.
+    /// await lumo.Jit.RedeemAsync(JitRedeemRequest.WithToken(jitToken) with { Call = new ActionCall("create_refund", arguments) });
+    /// // The agent itself: its own credential, and the ID of the grant.
+    /// await agent.Jit.RedeemAsync(JitRedeemRequest.ForGrant(grantId) with { Amount = "50.00", Currency = "USD" });
+    /// </code>
+    /// <para>The method returns only when LumoAuth answered 200 with <c>redeemed</c> as the JSON boolean <c>true</c>.
+    /// Every other answer throws, and the action must not run. The SDK sends one request and never repeats it, also
+    /// not after a 429 or a network error, because a second request could spend a second use.</para>
+    /// <para>With a JIT token the request carries no credential of this client and no DPoP proof. The token goes only
+    /// to LumoAuth.</para>
+    /// </summary>
+    /// <exception cref="LumoAuthValidationException">
+    /// No token and no grant ID, a digest that is not 64 lower-case hex characters, an amount without a currency, or
+    /// a currency that is not three capital letters. No request is sent.
+    /// </exception>
+    /// <exception cref="LumoAuthApiException">
+    /// LumoAuth refused. <see cref="LumoAuthException.Code"/> is <c>call_required</c>, <c>amount_required</c>,
+    /// <c>call_mismatch</c>, <c>amount_mismatch</c>, <c>grant_used</c>, <c>grant_not_active</c>, or
+    /// <c>limit_exceeded</c> as a <see cref="LumoAuthLimitExceededException"/>.
+    /// </exception>
+    /// <exception cref="LumoAuthApprovalDeniedException">A 2xx answer did not confirm the redemption.</exception>
+    public async Task<JitRedemption> RedeemAsync(JitRedeemRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var body = request.ToBody();
+        var call = ApiRequest.Json(body);
+        if (!string.IsNullOrWhiteSpace(request.Token))
+        {
+            // The JIT token is the credential. A request with its own Authorization header gets no credential of the
+            // client and no DPoP proof, and a route path goes to LumoAuth's own origin only.
+            call = call.NoAuth().Header("Authorization", "Bearer " + request.Token.Trim());
+        }
+        var answer = await RedeemCall.SendAsync(_http, _http.Resolve(Routes.JitRedeem), call, cancellationToken).ConfigureAwait(false);
+        return new JitRedemption
+        {
+            GrantId = RedeemCall.Text(answer, "grant_id"),
+            AgentId = RedeemCall.Text(answer, "agent_id"),
+            TaskId = RedeemCall.Text(answer, "task_id"),
+            AuthorizationDetails = RedeemCall.Object(answer, "authorization_details"),
+            CallSha256 = RedeemCall.Text(answer, "call_sha256"),
+            Amount = RedeemCall.Text(answer, "amount"),
+            Currency = RedeemCall.Text(answer, "currency"),
+            Use = RedeemCall.Whole(answer, "use"),
+            MaxUses = RedeemCall.Whole(answer, "max_uses"),
+            UsesRemaining = RedeemCall.Whole(answer, "uses_remaining"),
+            ExpiresAt = RedeemCall.Time(answer, "expires_at"),
+            Raw = answer,
+        };
+    }
+
+    /// <summary>
     /// The permission requests awaiting human approval. This is a reviewer call: it needs a user
     /// access token with the <c>jit:approve</c> scope, not an agent credential.
     /// </summary>

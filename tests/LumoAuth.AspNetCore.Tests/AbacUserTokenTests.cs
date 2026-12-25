@@ -27,7 +27,7 @@ public class AbacUserTokenTests
         using var response = await app.GetAsync("/abac/7", "user-token");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var check = app.Server.Requests.Single(r => r.Path == AbacPath);
-        Assert.Equal("Bearer user-token", check.Header("Authorization"));
+        Assert.Equal("Bearer " + app.Token("user-token"), check.Header("Authorization"));
         Assert.Null(check.Header("X-API-Key"));
     }
 
@@ -39,7 +39,7 @@ public class AbacUserTokenTests
         using var response = await app.GetAsync("/abac/7", "user-token");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var check = app.Server.Requests.Single(r => r.Path == AbacPath);
-        Assert.Equal("Bearer user-token", check.Header("Authorization"));
+        Assert.Equal("Bearer " + app.Token("user-token"), check.Header("Authorization"));
         Assert.Null(check.Header("X-API-Key"));
 
         // Permission checks still fall back to the API key with the user as the subject.
@@ -95,7 +95,7 @@ public class AbacUserTokenTests
         await using var app = new TestApp();
         using var response = await app.GetAsync("/authz-abac/7", "user-token");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("Bearer user-token", app.Server.Requests.Single(r => r.Path == AbacPath).Header("Authorization"));
+        Assert.Equal("Bearer " + app.Token("user-token"), app.Server.Requests.Single(r => r.Path == AbacPath).Header("Authorization"));
     }
 
     private static TestApp HeaderSchemeApp(ListLoggerProvider logs) => new(bearer: false, configure: b =>

@@ -103,4 +103,34 @@ public class JitContextTests
         await jit.CreateTaskAsync();
         Assert.Equal("Bearer delegated-token", _server.Last.Header("Authorization"));
     }
+
+    [Fact]
+    public async Task ATaskCanBeAStepOfAnOpenTask()
+    {
+        var server = new FakeServer();
+        server.On("/orgs/acme/api/v1/jit/task", request => Reply.Json(new
+        {
+            task_id = "task_step",
+            parent_task_id = request.Json().TryGetProperty("parent_task_id", out var parent) ? parent.GetString() : null,
+        }));
+        server.On("/orgs/acme/api/v1/jit/task/task_step/complete", Reply.Empty(204));
+        using var agent = server.NewAgent();
+
+        // The resource call: the member is sent only when it is given, and the answer's member is exposed.
+        var plain = await agent.Jit.CreateTaskAsync(CreateTaskRequest.Named("Plan"));
+        Assert.False(server.Last.Json().TryGetProperty("parent_task_id", out _));
+        Assert.Null(plain.ParentTaskId);
+        var step = await agent.Jit.CreateTaskAsync(new CreateTaskRequest { Name = "Fetch the report", ParentTaskId = "task_parent" });
+        Assert.Equal("task_parent", server.Last.Json().GetProperty("parent_task_id").GetString());
+        Assert.Equal("task_parent", step.ParentTaskId);
+
+        // The lifecycle wrapper passes it on and shows it.
+        await using (var jit = new JitContext(agent))
+        {
+            await jit.CreateTaskAsync(CreateTaskRequest.Named("Fetch the report").ChildOf("task_parent"));
+            Assert.Equal("task_parent", server.Last.Json().GetProperty("parent_task_id").GetString());
+            Assert.Equal("task_step", jit.TaskId);
+            Assert.Equal("task_parent", jit.ParentTaskId);
+        }
+    }
 }

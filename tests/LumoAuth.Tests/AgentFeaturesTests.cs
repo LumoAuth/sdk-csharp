@@ -29,8 +29,9 @@ public class AgentFeaturesTests
         Assert.True(await agent.IsAllowedAsync("invoice:refund", null, new AgentCallOptions { Traceparent = Traceparent }));
         Assert.Equal(Traceparent, _server.Last.Header("traceparent"));
         _server.Reset();
+        // Without the option the SDK starts a trace: the header is always present.
         await agent.AskAsync("invoice:refund");
-        Assert.Null(_server.Last.Header("traceparent"));
+        Assert.Matches("^00-[0-9a-f]{32}-[0-9a-f]{16}-00$", _server.Last.Header("traceparent"));
 
         _server.On(Api + "/agents/me/mcp/authorize", Reply.Json(new { allowed = true, agent_id = "agt_1", resource = new { type = "mcp_tool", id = "mcp_1/search" } }));
         _server.Reset();
@@ -43,11 +44,14 @@ public class AgentFeaturesTests
     [InlineData("ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")]
     [InlineData("00-00000000000000000000000000000000-00f067aa0ba902b7-01")]
     [InlineData("00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01")]
-    public async Task AMalformedTraceparentIsRefusedBeforeAnyRequest(string traceparent)
+    public async Task AMalformedTraceparentIsIgnoredAndNeverSent(string traceparent)
     {
+        _server.On(Api + "/agents/ask", Reply.Json(new { allowed = true }));
         using var lumo = _server.NewClient();
-        await Assert.ThrowsAsync<LumoAuthValidationException>(() => lumo.Agents.AskAsync("a:b", null, new AgentCallOptions { Traceparent = traceparent }));
-        Assert.Empty(_server.Requests);
+        await lumo.Agents.AskAsync("a:b", null, new AgentCallOptions { Traceparent = traceparent });
+        var sent = _server.Only.Header("traceparent");
+        Assert.NotEqual(traceparent, sent);
+        Assert.Matches("^00-[0-9a-f]{32}-[0-9a-f]{16}-00$", sent);
     }
 
     // ── token vault ───────────────────────────────────────────────────
@@ -225,7 +229,12 @@ public class AgentFeaturesTests
             Assert.Equal("", agent.ClientSecret);
             Assert.Equal("env-kid", agent.ClientAssertionSigner!.KeyId);
             Assert.Equal("EdDSA", agent.ClientAssertionSigner.Algorithm);
-            Assert.Throws<LumoAuthConfigException>(() => new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme", ClientId = "agt_env", ClientSecret = "explicit" }));
+            // An option always wins over the environment (sdk-contract env.json): the key of the environment is not read.
+            using var withSecret = new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme", ClientId = "agt_env", ClientSecret = "explicit" });
+            Assert.Equal("explicit", withSecret.ClientSecret);
+            Assert.Null(withSecret.ClientAssertionSigner);
+            // Two methods in the options are still a configuration error.
+            Assert.Throws<LumoAuthConfigException>(() => new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme", ClientId = "agt_env", ClientSecret = "explicit", PrivateKey = key.ExportPrivateKeyPem() }));
         }
         finally
         {

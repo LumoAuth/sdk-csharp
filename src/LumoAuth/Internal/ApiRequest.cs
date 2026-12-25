@@ -132,6 +132,20 @@ public sealed class ApiRequest
     }
 
     /// <summary>Whether a default header of the client goes with this request.</summary>
+    /// <summary>
+    /// The request may go to another server than LumoAuth: a resource server that the caller names, or the token
+    /// endpoint of another authorization server. It then carries no credential of the client and none of the headers
+    /// that the developer set on the client: only what the request itself holds. Without this mark the transport
+    /// refuses an address of another origin.
+    /// </summary>
+    public ApiRequest ForOtherServers()
+    {
+        AllowsOtherOrigin = true;
+        return this;
+    }
+
+    internal bool AllowsOtherOrigin { get; private set; }
+
     internal bool SendsDefaultHeader(string name)
     {
         if (OmitsDefaultHeaders)

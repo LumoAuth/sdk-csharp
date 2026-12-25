@@ -102,9 +102,6 @@ public class CustomDomainTests
     public async Task BearerTokensChecksAndTheHealthCheckCallTheCustomDomain()
     {
         await using var app = new TestApp(OnDomain());
-        app.Server.On("/api/v1/oauth/userinfo", request => request.Header("Authorization") == "Bearer user-token"
-            ? Reply.Json(new { sub = "u1", email = "ada@acme.com", roles = new[] { "member" } })
-            : Reply.Json(401, new { error = "invalid_token" }));
         app.Server.On("/api/v1/authz/check", Reply.Json(new { allowed = true }));
         app.Server.On("/api/v1/abac/check", Reply.Json(new { allowed = true }));
         app.Server.On("/api/v1/.well-known/openid-configuration", Reply.Json(new { issuer = Domain }));
@@ -115,7 +112,9 @@ public class CustomDomainTests
 
         using var me = await app.GetAsync("/me", "user-token");
         Assert.Equal(HttpStatusCode.OK, me.StatusCode);
-        Assert.Equal(Domain + "/api/v1/oauth/userinfo", app.Server.Last.Url);
+        // The token is verified with the keys of the custom domain. UserInfo is not asked.
+        Assert.Equal(Domain + "/api/v1/.well-known/jwks.json", app.Server.Last.Url);
+        Assert.DoesNotContain(app.Server.Requests, r => r.Path.EndsWith("/oauth/userinfo", StringComparison.Ordinal));
 
         using var edit = await app.GetAsync("/edit", "user-token");
         Assert.Equal(HttpStatusCode.OK, edit.StatusCode);

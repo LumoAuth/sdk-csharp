@@ -10,7 +10,7 @@ namespace LumoAuth;
 /// <para>It owns an OAuth 2.0 client-credentials token and refreshes it transparently, so no call
 /// has to be preceded by an explicit login:</para>
 /// <code>
-/// var agent = LumoAgent.FromEnvironment(); // AGENT_CLIENT_ID, AGENT_CLIENT_SECRET, LUMOAUTH_*
+/// var agent = LumoAgent.FromEnvironment(); // the stored enrollment, or LUMOAUTH_AGENT_CLIENT_ID with LUMOAUTH_AGENT_CLIENT_SECRET
 ///
 /// bool allowed = await agent.IsAllowedAsync("document:read", new { id = "doc_99" });
 /// await agent.RequireCapabilityAsync("web:search");          // throws LumoAuthPermissionDeniedException
@@ -24,7 +24,7 @@ namespace LumoAuth;
 /// <para>A <c>LumoAgent</c> is safe for concurrent use; concurrent callers share one in-flight
 /// token request, and the token is renewed a minute before it expires.</para>
 /// </summary>
-public sealed class LumoAgent : IConfidentialClient, IDisposable
+public sealed partial class LumoAgent : IConfidentialClient, IDisposable
 {
     /// <summary>Subtracted from expires_in so the agent refreshes before the token actually expires.</summary>
     internal static readonly TimeSpan RefreshBuffer = TimeSpan.FromSeconds(60);
@@ -40,39 +40,128 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     private readonly Jose.ClientAssertionSigner? _signer;
     private readonly bool _ownsSigner;
     private readonly string? _assertionAudience;
+    private readonly Jose.DpopProofSigner? _ownedDpop;
+    private readonly string? _missingCredential;
+    private readonly string? _apiKey;
 
-    /// <summary>An agent from explicit options; unset members fall back to environment variables. No network call is made until the first request.</summary>
-    /// <exception cref="LumoAuthConfigException">no client ID and secret are available</exception>
-    public LumoAgent(LumoAgentOptions options)
+    /// <summary>
+    /// An agent from explicit options; unset members fall back to environment variables. No network call is made until the first request.
+    /// <para>An agent with no client secret, no private key and no API key loads the enrollment that
+    /// <see cref="EnrollAsync"/> stored on this machine for its region, organization and profile. When there is none, the
+    /// first call that needs a token throws <see cref="LumoAuthConfigException"/>.</para>
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">Two credential methods are configured, a credential has no client ID, or the stored enrollment cannot be used.</exception>
+    public LumoAgent(LumoAgentOptions options) : this(options, null)
+    {
+    }
+
+    /// <summary>An agent for one stored enrollment, whatever credential the environment names.</summary>
+    internal LumoAgent(LumoAgentOptions options, StoredEnrollment? enrollment)
     {
         ArgumentNullException.ThrowIfNull(options);
-        CustomDomain = Internal.CustomDomain.Normalize(LumoAuthOptions.FirstNonBlank(options.CustomDomain, LumoAuthOptions.Env(LumoAuthOptions.EnvCustomDomain)));
-        BaseUrl = CustomDomain ?? LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl), LumoAuthOptions.DefaultBaseUrl)!.TrimEnd('/');
-        OrgId = LumoAuthOptions.FirstNonBlank(options.OrgId, LumoAuthOptions.Env(LumoAuthOptions.EnvOrgId));
+        var customDomain = Internal.CustomDomain.Normalize(LumoAuthOptions.FirstNonBlank(options.CustomDomain, LumoAuthOptions.Env(LumoAuthOptions.EnvCustomDomain)));
+        var baseUrl = LumoAuthOptions.FirstNonBlank(options.BaseUrl, LumoAuthOptions.Env(LumoAuthOptions.EnvBaseUrl));
+        var orgId = LumoAuthOptions.FirstNonBlank(options.OrgId, LumoAuthOptions.Env(LumoAuthOptions.EnvOrgId));
         var clientId = LumoAuthOptions.FirstNonBlank(options.ClientId, LumoAuthOptions.Env(LumoAgentOptions.EnvClientId));
-        _signer = options.ClientAssertionSigner;
-        if (_signer is null && LumoAuthOptions.FirstNonBlank(options.PrivateKey, LumoAuthOptions.Env(LumoAgentOptions.EnvPrivateKey)) is { } pem)
+        string? clientSecret = null;
+        string? apiKey = null;
+        var dpop = options.Dpop;
+        if (enrollment is null)
         {
-            _signer = Jose.ClientAssertionSigner.FromPem(pem, LumoAuthOptions.FirstNonBlank(options.KeyId, LumoAuthOptions.Env(LumoAgentOptions.EnvKeyId)));
+            _signer = options.ClientAssertionSigner;
+            // An option always wins over the environment: a key in the environment is not read next to a secret or an
+            // API key that the options name.
+            var namesAnother = !string.IsNullOrWhiteSpace(options.ClientSecret) || !string.IsNullOrWhiteSpace(options.ApiKey);
+            if (_signer is null && LumoAuthOptions.FirstNonBlank(options.PrivateKey, namesAnother ? null : LumoAuthOptions.Env(LumoAgentOptions.EnvPrivateKey)) is { } pem)
+            {
+                _signer = Jose.ClientAssertionSigner.FromPem(pem, LumoAuthOptions.FirstNonBlank(options.KeyId, LumoAuthOptions.Env(LumoAgentOptions.EnvKeyId)));
+                _ownsSigner = true;
+            }
+            // An agent has one method. A secret or an API key that is left in the environment must not become a second one.
+            clientSecret = _signer is not null
+                ? LumoAuthOptions.FirstNonBlank(options.ClientSecret)
+                : LumoAuthOptions.FirstNonBlank(options.ClientSecret, options.ApiKey is null ? LumoAuthOptions.Env(LumoAgentOptions.EnvClientSecret) : null);
+            apiKey = LumoAuthOptions.FirstNonBlank(options.ApiKey)
+                     ?? (_signer is null && clientSecret is null ? LumoAuthOptions.Env(LumoAgentOptions.EnvApiKey) : null);
+            var methods = (clientSecret is null ? 0 : 1) + (_signer is null ? 0 : 1) + (apiKey is null ? 0 : 1);
+            if (methods > 1)
+            {
+                throw new LumoAuthConfigException("pass one of ClientSecret, PrivateKey and ApiKey: an agent authenticates with one method");
+            }
+            // The value is in neither message: a key of another kind is a secret too.
+            // The form is ^agk_[\x21-\x7e]+$: the prefix, then one or more printable ASCII characters and no space.
+            if (apiKey is not null && !(apiKey.StartsWith(ApiKeyPrefix, StringComparison.Ordinal) && apiKey.Length > ApiKeyPrefix.Length && apiKey.All(c => c is >= '\x21' and <= '\x7e')))
+            {
+                throw new LumoAuthConfigException(
+                    "ApiKey (LUMOAUTH_AGENT_API_KEY) must be an agent API key, which starts with agk_ and holds printable ASCII characters without a space. "
+                    + "An organization API key (lmk_) belongs in LumoAuthClient, as LumoAuthOptions.ApiKey");
+            }
+            if (apiKey is not null && dpop is not null)
+            {
+                throw new LumoAuthConfigException(
+                    "an agent with an API key cannot use DPoP: the key is the credential of every request, and no proof goes with it. "
+                    + "Remove Dpop, or give the agent a private key or an enrollment");
+            }
+            if (methods == 0)
+            {
+                enrollment = customDomain is null && orgId is null
+                    ? AgentEnrollmentStore.FindOnly(options.Profile, options.Home)
+                    : AgentEnrollmentStore.Load(baseUrl, orgId, customDomain, options.Profile, options.Home);
+                if (enrollment is null)
+                {
+                    var where = customDomain is null && orgId is null
+                        ? Path.Combine(AgentEnrollmentStore.HomeDirectory(options.Home), "agents")
+                        : AgentEnrollmentStore.PathsFor(baseUrl, orgId, customDomain, options.Profile, options.Home).Json;
+                    _missingCredential =
+                        "this agent has no credential. The SDK looked for a client secret (ClientSecret or LUMOAUTH_AGENT_CLIENT_SECRET), "
+                        + "a private key (PrivateKey or LUMOAUTH_AGENT_PRIVATE_KEY), an API key (ApiKey or LUMOAUTH_AGENT_API_KEY) "
+                        + $"and a stored enrollment ({where}). Enroll the agent once with LumoAgent.EnrollAsync, or set one of these values";
+                }
+            }
+            else if (clientId is null && apiKey is null)
+            {
+                throw new LumoAuthConfigException(
+                    "the agent's client ID is required with a client secret or a private key: set LUMOAUTH_AGENT_CLIENT_ID or pass ClientId in the options");
+            }
+        }
+        if (enrollment is not null)
+        {
+            if (clientId is not null && clientId != enrollment.AgentId && clientId != enrollment.ClientId)
+            {
+                throw new LumoAuthConfigException(
+                    $"the configured client ID is not the agent of the stored enrollment {enrollment.Path}. Remove LUMOAUTH_AGENT_CLIENT_ID, or name the profile of that agent with LUMOAUTH_AGENT_PROFILE");
+            }
+            _signer = new Jose.ClientAssertionSigner(AgentEnrollmentStore.LoadKey(enrollment));
             _ownsSigner = true;
+            clientId = enrollment.AgentId;
+            _assertionAudience = enrollment.Issuer;
+            if (customDomain is null && orgId is null)
+            {
+                customDomain = Internal.CustomDomain.Normalize(enrollment.CustomDomain);
+                baseUrl = enrollment.BaseUrl;
+                orgId = enrollment.OrgId;
+            }
+            if (dpop is null)
+            {
+                // LumoAuth issues DPoP-bound tokens only to an enrolled agent. The proof key lives in memory for this process.
+                _ownedDpop = Jose.DpopProofSigner.Generate();
+                dpop = _ownedDpop;
+            }
+            Enrollment = enrollment;
         }
-        // A private key JWT agent has no secret: an AGENT_CLIENT_SECRET left in the environment must not become a second method.
-        var clientSecret = _signer is not null
-            ? LumoAuthOptions.FirstNonBlank(options.ClientSecret)
-            : LumoAuthOptions.FirstNonBlank(options.ClientSecret, LumoAuthOptions.Env(LumoAgentOptions.EnvClientSecret));
-        if (clientId is null || (clientSecret is null && _signer is null))
+        if (apiKey is not null)
         {
-            throw new LumoAuthConfigException(
-                "agent credentials are required: set AGENT_CLIENT_ID and AGENT_CLIENT_SECRET (or AGENT_PRIVATE_KEY for a private key JWT agent), "
-                + "or pass ClientId with ClientSecret, PrivateKey or ClientAssertionSigner in the options");
+            // The key is the credential: no token is requested, and a key is not bound to a proof key.
+            _tokenType = "Bearer";
         }
-        if (clientSecret is not null && _signer is not null)
-        {
-            throw new LumoAuthConfigException("pass a client secret or a private key, not both: an agent authenticates with one method");
-        }
-        ClientId = clientId;
+        _apiKey = apiKey;
+        ReportsUsage = options.ReportUsage ?? LumoAuthEnvironment.IsOn(LumoAuthEnvironment.ReportUsage);
+        CustomDomain = customDomain;
+        BaseUrl = customDomain ?? (baseUrl ?? LumoAuthOptions.DefaultBaseUrl).TrimEnd('/');
+        OrgId = orgId;
+        ClientId = clientId ?? "";
         ClientSecret = clientSecret ?? "";
-        _assertionAudience = LumoAuthOptions.FirstNonBlank(options.Issuer);
+        _assertionAudience ??= LumoAuthOptions.FirstNonBlank(options.Issuer);
         RedirectUri = options.RedirectUri;
         _scopes = options.Scopes?.ToArray() ?? Array.Empty<string>();
         Client = new LumoAuthClient(new LumoAuthOptions
@@ -80,15 +169,18 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
             BaseUrl = BaseUrl,
             OrgId = OrgId,
             CustomDomain = CustomDomain,
-            TokenProvider = ct => GetAccessTokenAsync(ct)!,
+            // An API-key agent has no token. Its key lives in the transport, which sends it to LumoAuth and returns it to no caller.
+            TokenProvider = apiKey is null ? ct => GetAccessTokenAsync(ct)! : null,
+            AgentApiKey = apiKey,
             Timeout = options.Timeout,
             HttpClient = options.HttpClient,
             SkipCertValidation = options.SkipCertValidation,
             UserAgent = options.UserAgent,
-            Dpop = options.Dpop,
+            Dpop = dpop,
             BearerTokenType = () => _tokenType,
+            TraceparentProvider = options.TraceparentProvider,
         });
-        Dpop = options.Dpop;
+        Dpop = dpop;
     }
 
     /// <summary>An agent with explicit credentials.</summary>
@@ -97,7 +189,10 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     {
     }
 
-    /// <summary>An agent configured entirely from environment variables.</summary>
+    /// <summary>
+    /// An agent configured from environment variables alone. Without a credential in the environment it loads the
+    /// enrollment that <see cref="EnrollAsync"/> stored on this machine.
+    /// </summary>
     public static LumoAgent FromEnvironment() => new(new LumoAgentOptions());
 
     // ── Namespaces ────────────────────────────────────────────────────
@@ -159,17 +254,98 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     }
 
     /// <summary>How the agent authenticates at the token endpoint.</summary>
+    /// <exception cref="LumoAuthConfigException">The agent has no credential and no stored enrollment.</exception>
     private ClientAuthentication Authentication()
-        => _signer is not null ? ClientAuthentication.PrivateKeyJwt(ClientId, _signer, _assertionAudience) : ClientAuthentication.SecretPost(ClientId, ClientSecret);
+    {
+        if (_missingCredential is not null)
+        {
+            throw new LumoAuthConfigException(_missingCredential);
+        }
+        if (_apiKey is not null)
+        {
+            // An API-key agent names itself with its key where a token request needs a client.
+            return ClientAuthentication.AgentApiKey(_apiKey);
+        }
+        return _signer is not null ? ClientAuthentication.PrivateKeyJwt(ClientId, _signer, _assertionAudience) : ClientAuthentication.SecretPost(ClientId, ClientSecret);
+    }
+
+    /// <summary>
+    /// Refuses a call that needs the agent's OAuth access token or its client authentication when the agent has an
+    /// API key. The key is the credential of LumoAuth's own API: it is never sent as a subject token or an actor
+    /// token, and never to another server.
+    /// </summary>
+    internal void RequireOAuthCredential(string call)
+    {
+        if (_apiKey is not null)
+        {
+            throw new LumoAuthConfigException(
+                $"{call} needs an access token of the agent, and this agent has an API key and no access token. The key is never used in the place of a token: "
+                + "it is not a subject token or an actor token, it goes to no other server, and no call returns it. "
+                + "These calls work with the key: AskAsync, IsAllowedAsync, CapabilitiesAsync, BudgetAsync, Approvals, ReportToolCallsAsync, ReportUsageAsync, "
+                + "the JIT task and request calls, Jit.RedeemAsync with a grant ID, the user authorization calls, and RequestAsync for LumoAuth's own API. "
+                + "For this call, give the agent a private key or an enrollment (LumoAgent.EnrollAsync)");
+        }
+    }
+
+    /// <summary>The first characters of every agent API key.</summary>
+    internal const string ApiKeyPrefix = Internal.HttpTransport.AgentApiKeyPrefix;
+
+    /// <summary>The key of an API-key agent, for a client that the SDK itself builds for this agent (<see cref="JitContext"/>). Never public.</summary>
+    internal string? OwnApiKey => _apiKey;
+
+    /// <summary>
+    /// Exchanges the token of an incoming request for a transaction token, as
+    /// <see cref="AuthResource.RequestTransactionTokenAsync"/> does. The agent authenticates as itself.
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">The agent has an API key, or no credential.</exception>
+    public Task<TransactionToken> RequestTransactionTokenAsync(string subjectToken, string? purpose = null, IEnumerable<string>? scopes = null, string? subjectTokenType = null, CancellationToken cancellationToken = default)
+    {
+        RequireOAuthCredential("RequestTransactionTokenAsync");
+        return Client.Auth.RequestTransactionTokenAsync(subjectToken, purpose, scopes, subjectTokenType, Authentication(), cancellationToken);
+    }
+
+    /// <summary>The stored enrollment that this agent loaded, or null for an agent with another credential. It holds no secret.</summary>
+    public StoredEnrollment? Enrollment { get; }
+
+    /// <summary>
+    /// Whether the agent authenticates with an agent API key (<c>agk_…</c>). The agent sends the key only to LumoAuth,
+    /// and no error, log line or debug form holds it.
+    /// </summary>
+    public bool UsesApiKey => _apiKey is not null;
 
     // ── Authentication ────────────────────────────────────────────────
 
     /// <summary>
-    /// Performs the client-credentials grant and caches the token. Every API call does this on
-    /// demand, so call it directly only to fail fast at startup or to request non-default scopes.
+    /// Checks that the agent can call LumoAuth, and throws when it cannot. Call it once at start-up. An agent with a
+    /// secret, a private key or an enrollment signs in, unless it already holds a token. An agent with an API key has
+    /// no token to get: the call checks the configuration and makes no request. The call returns no credential.
     /// </summary>
+    /// <exception cref="LumoAuthConfigException">The agent has no credential and no stored enrollment.</exception>
+    /// <exception cref="LumoAuthApiException">LumoAuth refused the agent's sign-in.</exception>
+    public async Task EnsureAuthenticatedAsync(CancellationToken cancellationToken = default)
+    {
+        if (_missingCredential is not null)
+        {
+            throw new LumoAuthConfigException(_missingCredential);
+        }
+        if (_apiKey is null)
+        {
+            await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Performs the client-credentials grant, caches the token and returns it. Every API call signs in on
+    /// demand, so call it directly only to request non-default scopes. To check the agent at start-up, call
+    /// <see cref="EnsureAuthenticatedAsync"/>, which also works for an agent with an API key.
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">
+    /// The agent has an API key, so it has no access token, and the SDK returns the key to no caller. Or the agent has
+    /// no credential.
+    /// </exception>
     public async Task<string> AuthenticateAsync(IEnumerable<string>? requestedScopes = null, CancellationToken cancellationToken = default)
     {
+        RequireOAuthCredential("AuthenticateAsync");
         var requested = requestedScopes?.ToArray() is { Length: > 0 } explicitScopes ? explicitScopes : _scopes;
         var token = await Client.Auth.ClientCredentialsAsync(Authentication(), requested, cancellationToken).ConfigureAwait(false);
         var expiresIn = token.ExpiresIn > 0 ? TimeSpan.FromSeconds(token.ExpiresIn) : TimeSpan.FromHours(1);
@@ -190,11 +366,15 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
 
     /// <summary>
     /// A valid access token, authenticating or refreshing when the cached one is missing or within
-    /// a minute of expiry. Doubles as the token provider for the underlying client. Concurrent
-    /// callers collapse onto a single token request.
+    /// a minute of expiry. Concurrent callers collapse onto a single token request.
     /// </summary>
+    /// <exception cref="LumoAuthConfigException">
+    /// The agent has an API key. A key is not an access token, and the SDK never hands it out for a use outside
+    /// LumoAuth's own API.
+    /// </exception>
     public async ValueTask<string> GetAccessTokenAsync(CancellationToken cancellationToken = default)
     {
+        RequireOAuthCredential("GetAccessTokenAsync");
         var cached = CachedToken();
         if (cached is not null)
         {
@@ -375,8 +555,12 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     /// token is DPoP-bound, as a server with "Require DPoP" needs. To call an MCP server with the official MCP SDK,
     /// use <see cref="Mcp.McpAuthHandler"/>, which also renews the token.
     /// </summary>
+    /// <exception cref="LumoAuthConfigException">The agent has an API key: an MCP token is exchanged for an access token of the agent.</exception>
     public Task<string> McpTokenAsync(string serverId, CancellationToken cancellationToken = default)
-        => Client.Mcp.TokenAsync(serverId, null, cancellationToken);
+    {
+        RequireOAuthCredential("McpTokenAsync");
+        return Client.Mcp.TokenAsync(serverId, null, cancellationToken);
+    }
 
     /// <summary>
     /// Asks whether this agent may run one tool on a registered MCP server. A deny returns a result
@@ -422,6 +606,7 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
         {
             throw new LumoAuthValidationException("audience is required: the issuer identifier of the authorization server");
         }
+        RequireOAuthCredential("RequestWorkloadGrantAsync");
         var token = await GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
         // A DPoP-bound agent token is accepted only with a proof of its key. A token that LumoAuth did not bind needs none.
         var bound = Dpop is not null && string.Equals(_tokenType, Jose.DpopProofSigner.Scheme, StringComparison.OrdinalIgnoreCase);
@@ -457,6 +642,13 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     public Task<TokenResponse> RedeemWorkloadGrantAsync(WorkloadGrant grant, string resource, IEnumerable<string>? scopes = null, string? tokenEndpoint = null, CancellationToken cancellationToken = default)
         => Client.Auth.RedeemWorkloadGrantAsync(grant, resource, scopes, tokenEndpoint, cancellationToken);
 
+    /// <summary>
+    /// Tells LumoAuth which tool calls the agent made and how each was decided, and returns the number that LumoAuth
+    /// recorded. See <see cref="AgentsResource.ReportToolCallsAsync"/>. A receipt never holds arguments or results.
+    /// </summary>
+    public Task<int> ReportToolCallsAsync(IEnumerable<ToolCallReceipt> receipts, CancellationToken cancellationToken = default)
+        => Client.Agents.ReportToolCallsAsync(receipts, cancellationToken);
+
     // ── Generic requests ──────────────────────────────────────────────
 
     /// <summary>Sends an authenticated request to any endpoint. See <see cref="LumoAuthClient.RequestAsync{T}"/>.</summary>
@@ -469,13 +661,41 @@ public sealed class LumoAgent : IConfidentialClient, IDisposable
     public Task<HttpResponseMessage> RequestRawAsync(string method, string path, object? body = null, CancellationToken cancellationToken = default)
         => Client.RequestRawAsync(method, path, body, cancellationToken);
 
+    /// <summary>
+    /// Releases the agent. With usage tracking on, the pending usage is reported first, and the call waits at most
+    /// ten seconds for it. Prefer <c>await using</c> (<see cref="DisposeAsync"/>) in async code.
+    /// </summary>
     public void Dispose()
     {
+        if (ReportsUsage && !_disposed && (PendingUsageTokens > 0 || _pendingCostUsd > 0))
+        {
+            try
+            {
+                Task.Run(() => ReportPendingAsync(quietly: true, CancellationToken.None)).Wait(TimeSpan.FromSeconds(10));
+            }
+            catch (AggregateException)
+            {
+                // Usage reporting never stops the agent's work, and it does not stop its end either.
+            }
+        }
+        DisposeCore();
+    }
+
+    private bool _disposed;
+
+    private void DisposeCore()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
         Client.Dispose();
         _refreshLock.Dispose();
         if (_ownsSigner)
         {
             _signer?.Dispose();
         }
+        _ownedDpop?.Dispose();
     }
 }

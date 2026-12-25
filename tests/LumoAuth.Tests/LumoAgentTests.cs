@@ -128,9 +128,13 @@ public class LumoAgentTests
     [Fact]
     public async Task AskResultAndBudgetHaveEveryFieldThatTheServerSends()
     {
-        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(new { allowed = false, action = "invoices:refund", context = new { }, reason = "Capability not granted", decided_by = "capability", audit_id = "au1" }));
+        _server.On("/orgs/acme/api/v1/agents/ask", Reply.Json(new { allowed = false, action = "invoices:refund", context = new { }, reason = "Capability not granted", decided_by = "capability", audit_id = "au1", action_id = "act_0123456789abcdef01234567" }));
         var agent = _server.NewAgent();
-        Assert.Equal(AgentAskResult.DecidedByCapability, (await agent.AskAsync("invoices:refund")).DecidedBy);
+        var answer = await agent.AskAsync("invoices:refund");
+        Assert.Equal(AgentAskResult.DecidedByCapability, answer.DecidedBy);
+        // The ID of the action record, which a tool-call receipt can carry.
+        Assert.Equal("act_0123456789abcdef01234567", answer.ActionId);
+        Assert.Equal(answer.ActionId, (ToolCallReceipt.ForCall("refund", ToolCallDecision.Denied) with { ActionId = answer.ActionId }).ActionId);
 
         // UserInfo budget_policy as AgentUsageService::describeBudget() builds it.
         _server.On("/orgs/acme/api/v1/oauth/userinfo", Reply.Json("""
@@ -229,23 +233,40 @@ public class LumoAgentTests
     }
 
     [Fact]
-    public void CredentialsAreRequiredAndFallBackToTheEnvironment()
+    public async Task CredentialsAreRequiredAndFallBackToTheEnvironment()
     {
-        Assert.Throws<LumoAuthConfigException>(() => new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme" }));
-        Environment.SetEnvironmentVariable("AGENT_CLIENT_ID", "env-client");
-        Environment.SetEnvironmentVariable("AGENT_CLIENT_SECRET", "env-secret");
+        var home = Path.Combine(Path.GetTempPath(), "lumoauth-agent-" + Guid.NewGuid().ToString("N"));
+        // No credential and no stored enrollment: the agent exists, and the first call that needs a token says what is missing.
+        using (var bare = new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme", Home = home, HttpClient = _server.Client }))
+        {
+            var missing = await Assert.ThrowsAsync<LumoAuthConfigException>(() => bare.GetAccessTokenAsync().AsTask());
+            Assert.Contains("LumoAgent.EnrollAsync", missing.Message);
+            Assert.DoesNotContain(" AGENT_", missing.Message);
+            Assert.Empty(_server.Requests);
+        }
+        // A secret without a client ID is a configuration error at once.
+        var noId = Assert.Throws<LumoAuthConfigException>(() => new LumoAgent(new LumoAgentOptions { BaseUrl = Url, OrgId = "acme", ClientSecret = "s", Home = home }));
+        Assert.Contains("LUMOAUTH_AGENT_CLIENT_ID", noId.Message);
+        Assert.Throws<LumoAuthConfigException>(() => new LumoAgent(new LumoAgentOptions
+        {
+            BaseUrl = Url, OrgId = "acme", ClientId = "a", ClientSecret = "s", PrivateKey = LumoAuth.Jose.JwtSigningKey.Generate().ExportPrivateKeyPem(), Home = home,
+        }));
+
+        Environment.SetEnvironmentVariable("LUMOAUTH_AGENT_CLIENT_ID", "env-client");
+        Environment.SetEnvironmentVariable("LUMOAUTH_AGENT_CLIENT_SECRET", "env-secret");
         Environment.SetEnvironmentVariable("LUMOAUTH_ORG_ID", "env-org");
         try
         {
             var agent = LumoAgent.FromEnvironment();
             Assert.Equal("env-client", agent.ClientId);
+            Assert.Equal("env-secret", agent.ClientSecret);
             Assert.Equal("env-org", agent.OrgId);
             Assert.Equal(LumoAuthOptions.DefaultBaseUrl, agent.BaseUrl);
         }
         finally
         {
-            Environment.SetEnvironmentVariable("AGENT_CLIENT_ID", null);
-            Environment.SetEnvironmentVariable("AGENT_CLIENT_SECRET", null);
+            Environment.SetEnvironmentVariable("LUMOAUTH_AGENT_CLIENT_ID", null);
+            Environment.SetEnvironmentVariable("LUMOAUTH_AGENT_CLIENT_SECRET", null);
             Environment.SetEnvironmentVariable("LUMOAUTH_ORG_ID", null);
         }
     }

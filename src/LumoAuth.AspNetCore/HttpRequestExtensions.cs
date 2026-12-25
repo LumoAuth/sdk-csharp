@@ -59,6 +59,14 @@ public static class LumoAuthClaimsPrincipalExtensions
     public static bool HasCapability(this ClaimsPrincipal principal, string capability)
         => principal is not null && AgentCapability.AnyCovers(principal.GetCapabilities(), capability);
 
+    /// <summary>The scopes of the verified access token that signed the principal in (the bearer scheme issues one <c>scope</c> claim for each).</summary>
+    public static IReadOnlyList<string> GetScopes(this ClaimsPrincipal principal)
+        => principal?.FindAll(LumoAuthDefaults.ScopeClaimType).SelectMany(c => c.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)).Distinct(StringComparer.Ordinal).ToArray() ?? Array.Empty<string>();
+
+    /// <summary>Whether the principal's access token carries a scope. Scopes compare exactly, as OAuth compares them.</summary>
+    public static bool HasScope(this ClaimsPrincipal principal, string scope)
+        => principal is not null && principal.GetScopes().Contains(scope, StringComparer.Ordinal);
+
     /// <summary>Whether the principal is an agent (carries an <c>agent_id</c>).</summary>
     public static bool IsLumoAgent(this ClaimsPrincipal principal)
         => principal?.FindFirst(LumoAuthDefaults.AgentIdClaimType)?.Value is { Length: > 0 };

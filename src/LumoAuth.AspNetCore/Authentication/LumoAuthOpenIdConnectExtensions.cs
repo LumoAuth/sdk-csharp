@@ -82,6 +82,20 @@ public static class LumoAuthOpenIdConnectExtensions
     public static AuthenticationBuilder AddLumoAuthOpenIdConnect(this AuthenticationBuilder builder, string scheme, Action<OpenIdConnectOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        // Without LumoAuth:Login:ClientId the sign-in uses the application of the client options (LumoAuth:ClientId or
+        // LUMOAUTH_CLIENT_ID) with its secret. A client ID of the Login section never gets that secret: it can be a
+        // public client.
+        builder.Services.AddOptions<LumoAuthLoginOptions>().PostConfigure<IOptions<LumoAuthOptions>>((login, lumo) =>
+        {
+            if (string.IsNullOrWhiteSpace(login.ClientId) && !string.IsNullOrWhiteSpace(lumo.Value.ClientId))
+            {
+                login.ClientId = lumo.Value.ClientId;
+                if (string.IsNullOrWhiteSpace(login.ClientSecret) && string.IsNullOrWhiteSpace(login.PrivateKey) && login.ClientAssertionSigner is null)
+                {
+                    login.ClientSecret = lumo.Value.ClientSecret;
+                }
+            }
+        });
         builder.Services.AddDistributedMemoryCache();
         builder.Services.AddOptions<OpenIdConnectOptions>(scheme)
             .Configure<IOptions<LumoAuthOptions>, IOptions<LumoAuthLoginOptions>, IDistributedCache, IDataProtectionProvider>((options, lumo, login, cache, dataProtection) =>
@@ -107,10 +121,18 @@ public static class LumoAuthOpenIdConnectExtensions
         // pushed too), and before the handler's own post-configuration, which builds the backchannel from its handler.
         builder.Services.AddOptions<OpenIdConnectOptions>(scheme).PostConfigure<LumoAuthSignIn>((options, signIn) =>
         {
-            if (signIn.ChangesBackchannel && options.Backchannel is null)
+            if (options.Backchannel is null)
             {
-                // private_key_jwt, the signed request object and DPoP on the PAR, token and UserInfo requests.
-                options.BackchannelHttpHandler = new LumoAuthBackchannelHandler(signIn, options.BackchannelHttpHandler ?? new HttpClientHandler());
+                // Every backchannel request to LumoAuth carries a traceparent header (W3C Trace Context).
+                HttpMessageHandler handler = new LumoAuthTraceHandler(options.BackchannelHttpHandler
+                    // No redirect is followed: a token request with the client's secret or a code never goes to another server.
+                    ?? new HttpClientHandler { AllowAutoRedirect = false });
+                if (signIn.ChangesBackchannel)
+                {
+                    // private_key_jwt, the signed request object and DPoP on the PAR, token and UserInfo requests.
+                    handler = new LumoAuthBackchannelHandler(signIn, handler);
+                }
+                options.BackchannelHttpHandler = handler;
             }
             // Before the push: the parameter must be in the message when it is pushed.
             AuthorizationDetailsParameter.Apply(options, signIn);
@@ -186,7 +208,7 @@ public static class LumoAuthOpenIdConnectExtensions
     {
         if (string.IsNullOrWhiteSpace(login.ClientId))
         {
-            throw new Errors.LumoAuthConfigException("LumoAuth:Login:ClientId is required for OpenID Connect sign-in");
+            throw new Errors.LumoAuthConfigException("OpenID Connect sign-in needs the application's client ID: set LumoAuth:Login:ClientId, or LUMOAUTH_CLIENT_ID");
         }
         var issuer = Issuer(lumo);
         options.Authority = issuer;

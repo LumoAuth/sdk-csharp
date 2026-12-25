@@ -4,8 +4,10 @@ The official [LumoAuth](https://lumoauth.dev) SDK for .NET 8 and newer. It lets 
 
 - **Authorization checks:** role-based (RBAC), relationship-based (Zanzibar) and attribute-based (ABAC).
 - **Sign-in:** OAuth 2.1 and OpenID Connect, including an authorization-code flow with PKCE, pushed and signed requests (PAR, JAR, JARM), FAPI 2 with DPoP-bound tokens, `authorization_details` (RFC 9396), the device grant, CIBA, introspection, client registration, and client authentication with a key (`private_key_jwt`) or an attestation.
-- **AI agents:** capabilities, budgets, human approvals, Just-in-Time (JIT) permissions, delegation, the token vault, workload attestation, Workload Authorization Grants, MCP tokens (with a handler for the official MCP SDK), MCP tool checks, DPoP-bound tokens and AAuth request signing.
-- **Resource servers:** local verification of access tokens (`at+jwt`, with DPoP) and of JIT tokens.
+- **AI agents:** enrollment by code with no secret in a configuration file, capabilities, budgets, human approvals, agent CIBA, Just-in-Time (JIT) permissions, delegation, the token vault, workload attestation, Workload Authorization Grants, MCP tokens (with a handler for the official MCP SDK), MCP tool checks, receipts for tool calls, usage tracking as an opt-in, DPoP-bound tokens and AAuth request signing.
+- **Call chains:** transaction tokens, and identity assertions for Cross App Access (ID-JAG).
+- **Resource servers:** local verification of access tokens (`at+jwt`, with DPoP), of JIT tokens and of transaction tokens.
+- **Tracing:** every request carries a W3C `traceparent` header.
 
 Every call is `async` and accepts a `CancellationToken`. Every failure is an exception that you can catch by type.
 
@@ -33,7 +35,7 @@ bool canView = await lumo.Zanzibar.IsViewerAsync("document:readme", "user:bob");
 An AI agent uses `LumoAgent`, which fetches and refreshes its own token:
 
 ```csharp
-// Reads AGENT_CLIENT_ID, AGENT_CLIENT_SECRET and LUMOAUTH_ORG_ID
+// Loads the stored enrollment, or reads LUMOAUTH_AGENT_CLIENT_ID and LUMOAUTH_AGENT_CLIENT_SECRET
 using var agent = LumoAgent.FromEnvironment();
 
 ApprovalResult ok = await agent.Approvals.RequireAsync(new ApprovalRequest
@@ -53,9 +55,13 @@ ApprovalResult ok = await agent.Approvals.RequireAsync(new ApprovalRequest
 | `LUMOAUTH_ORG_ID` | `OrgId` | Your organization's slug. Not needed with a custom domain. | none |
 | `LUMOAUTH_CUSTOM_DOMAIN` | `CustomDomain` | Your organization's own domain, such as `auth.acme.com`. Requests then go to that domain without `/orgs/...` in the path, the OAuth and OpenID Connect issuer is the bare domain, and `BaseUrl` is not used. | none |
 | `LUMOAUTH_API_KEY` | `ApiKey` | Organization API key, sent as `X-API-Key` | none |
-| `AGENT_CLIENT_ID` | `LumoAgentOptions.ClientId` | Agent OAuth client ID | none |
-| `AGENT_CLIENT_SECRET` | `LumoAgentOptions.ClientSecret` | Agent OAuth client secret | none |
-| `AGENT_PRIVATE_KEY`, `AGENT_KEY_ID` | `LumoAgentOptions.PrivateKey`, `KeyId` | The PEM private key and key ID of a private key JWT agent, instead of a secret | none |
+| `LUMOAUTH_CLIENT_ID`, `LUMOAUTH_CLIENT_SECRET` | `ClientId`, `ClientSecret` | A confidential application, for `lumo.Poppy`, transaction tokens and identity assertions | none |
+| `LUMOAUTH_AGENT_CLIENT_ID` | `LumoAgentOptions.ClientId` | The agent's client ID | from the stored enrollment |
+| `LUMOAUTH_AGENT_CLIENT_SECRET` | `LumoAgentOptions.ClientSecret` | The agent's client secret. An enrolled agent has none. | none |
+| `LUMOAUTH_AGENT_PRIVATE_KEY`, `LUMOAUTH_AGENT_KEY_ID` | `LumoAgentOptions.PrivateKey`, `KeyId` | The PEM private key and key ID of a private key JWT agent, instead of a secret | none |
+| `LUMOAUTH_AGENT_API_KEY` | `LumoAgentOptions.ApiKey` | The key (`agk_…`) of an agent with the API key identity type | none |
+| `LUMOAUTH_AGENT_PROFILE`, `LUMOAUTH_HOME` | `LumoAgentOptions.Profile`, `Home` | Which stored enrollment the agent loads, and the directory of the files | `default`, `~/.lumoauth` |
+| `LUMOAUTH_REPORT_USAGE` | `LumoAgentOptions.ReportUsage` | `1` or `true` switches usage tracking on | off |
 
 A user access token goes in `AccessToken` or `TokenProvider`, or you can call `lumo.WithAccessToken(token)`. Organization API keys work only on the admin API, client registration and the permission and Zanzibar checks. The ABAC routes need a user access token. Some calls also need an OAuth scope on that token, for example `authz:read` to list permissions or `abac:read` for ABAC.
 

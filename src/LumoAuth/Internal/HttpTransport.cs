@@ -52,6 +52,15 @@ public sealed class HttpTransport
         /// </summary>
         public Func<string?>? BearerTokenType { get; init; }
 
+        /// <summary>The caller's source of the <c>traceparent</c> header, asked for each request. See <see cref="TraceContext"/>.</summary>
+        public Func<string?>? TraceparentProvider { get; init; }
+
+        /// <summary>
+        /// The key of an API-key agent (<c>agk_…</c>). It is the credential of every request to LumoAuth's own origin,
+        /// as <c>Authorization: Bearer</c> and without a DPoP proof. No member of the transport returns it.
+        /// </summary>
+        public string? AgentApiKey { get; init; }
+
         /// <summary>The credentials show as present or absent, and the headers by name only.</summary>
         private bool PrintMembers(StringBuilder builder)
         {
@@ -60,7 +69,8 @@ public sealed class HttpTransport
                 .Append(", TokenProvider = ").Append(TokenProvider is null ? "absent" : "present")
                 .Append(", Timeout = ").Append(Timeout).Append(", SkipCertValidation = ").Append(SkipCertValidation)
                 .Append(", Headers = ").Append(Models.ModelHelpers.HeaderNames(Headers)).Append(", UserAgent = ").Append(UserAgent)
-                .Append(", Dpop = ").Append(Dpop is null ? "absent" : "present");
+                .Append(", Dpop = ").Append(Dpop is null ? "absent" : "present")
+                .Append(", AgentApiKey = ").Append(Models.ModelHelpers.Presence(AgentApiKey));
             return true;
         }
     }
@@ -70,15 +80,18 @@ public sealed class HttpTransport
 
     private readonly string? _orgId;
     private readonly string? _apiKey;
+    private readonly string? _agentApiKey;
     private readonly TokenProvider? _tokenProvider;
     private readonly IReadOnlyDictionary<string, string> _headers;
     private readonly string _userAgent;
     private readonly Func<string?>? _bearerTokenType;
+    private readonly Func<string?>? _traceparentProvider;
 
     public HttpTransport(Config config)
     {
         Dpop = config.Dpop;
         _bearerTokenType = config.BearerTokenType;
+        _traceparentProvider = config.TraceparentProvider;
         CustomDomain = Internal.CustomDomain.Normalize(config.CustomDomain);
         if (CustomDomain is null && string.IsNullOrWhiteSpace(config.BaseUrl))
         {
@@ -88,6 +101,7 @@ public sealed class HttpTransport
         BaseUrl = CustomDomain ?? config.BaseUrl!.Trim().TrimEnd('/');
         _orgId = EmptyToNull(config.OrgId);
         _apiKey = EmptyToNull(config.ApiKey);
+        _agentApiKey = EmptyToNull(config.AgentApiKey);
         _tokenProvider = config.TokenProvider;
         Timeout = config.Timeout is { } t && t > TimeSpan.Zero ? t : DefaultTimeout;
         _headers = config.Headers is null
@@ -135,6 +149,44 @@ public sealed class HttpTransport
     public string Issuer => CustomDomain ?? BaseUrl + OrgPath("");
 
     public string? ApiKey => _apiKey;
+
+    /// <summary>Whether the credential of this transport is the key of an API-key agent. The key itself has no accessor.</summary>
+    public bool HasAgentApiKey => _agentApiKey is not null;
+
+    /// <summary>The first characters of every agent API key.</summary>
+    internal const string AgentApiKeyPrefix = "agk_";
+
+    /// <summary>
+    /// The second check for an agent API key, in the one place that every request passes. A key is never a subject
+    /// token, an actor token or an assertion, and it never goes to another origin: not in <c>Authorization</c>, not in
+    /// <c>X-API-Key</c> and not in a form. The message does not hold the value.
+    /// </summary>
+    private static void RefuseAgentApiKeyMisuse(bool ownOrigin, IReadOnlyDictionary<string, string?>? form, Dictionary<string, string> headers)
+    {
+        static bool IsKey(string? value) => value is not null && value.TrimStart().StartsWith(AgentApiKeyPrefix, StringComparison.Ordinal);
+        static bool HoldsKey(string? header)
+            => header is not null && (IsKey(header) || header.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(IsKey));
+        if (form is not null)
+        {
+            foreach (var member in new[] { "subject_token", "actor_token", "assertion" })
+            {
+                if (form.TryGetValue(member, out var value) && IsKey(value))
+                {
+                    throw new LumoAuthConfigException($"an agent API key cannot be the {member} of a token request: the call needs an OAuth access token");
+                }
+            }
+        }
+        if (ownOrigin)
+        {
+            return;
+        }
+        if ((headers.TryGetValue("Authorization", out var authorization) && HoldsKey(authorization))
+            || (headers.TryGetValue("X-API-Key", out var apiKey) && IsKey(apiKey))
+            || (form is not null && form.Values.Any(IsKey)))
+        {
+            throw new LumoAuthConfigException("an agent API key goes to LumoAuth and to no other server: this request names another origin");
+        }
+    }
 
     /// <summary>The DPoP proof signer of this transport, or null (see <see cref="Config.Dpop"/>).</summary>
     public Jose.IDpopProofProvider? Dpop { get; }
@@ -283,7 +335,15 @@ public sealed class HttpTransport
         {
             return null;
         }
-        return Json.Parse(body, pathOrUrl);
+        try
+        {
+            return Json.Parse(body, pathOrUrl);
+        }
+        catch (LumoAuthValidationException e)
+        {
+            // A 2xx answer that is not JSON, such as the HTML page of a proxy: an answer that cannot be read.
+            throw UnreadableAnswer.Error(e.Message, e.InnerException);
+        }
     }
 
     /// <summary>
@@ -293,20 +353,34 @@ public sealed class HttpTransport
     public async Task<HttpResponseMessage> SendRawAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
     {
         var req = request ?? ApiRequest.Empty();
-        var target = pathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                     || pathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            ? pathOrUrl
-            : BaseUrl + OnCustomDomain(pathOrUrl);
+        var isPath = IsPath(pathOrUrl);
+        var target = isPath ? BaseUrl + OnCustomDomain(pathOrUrl) : pathOrUrl;
         if (req.QueryParams.Count > 0)
         {
             target += (target.Contains('?', StringComparison.Ordinal) ? "&" : "?")
                       + FormEncode(req.QueryParams.Select(pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)));
         }
 
-        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri))
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
         {
-            throw new LumoAuthValidationException($"could not build the request for {target}");
+            throw new LumoAuthValidationException("could not build the request: the address is not a valid http(s) URL");
         }
+        // The client's credential and the headers that the developer set go to LumoAuth alone. A request for another
+        // server is sent only by a call that is made for other servers, and then without them.
+        var ownOrigin = IsOwnOrigin(uri);
+        if (!ownOrigin && (isPath || !req.AllowsOtherOrigin))
+        {
+            throw new LumoAuthValidationException(
+                $"the address names another server ({uri.Scheme}://{uri.Authority}) than LumoAuth ({BaseUrl}). This client sends its credential only to LumoAuth: "
+                + "pass a path that starts with \"/\", or a URL of that origin");
+        }
+
+        // W3C Trace Context, decided once for the request: a retry and the token request that this call may cause
+        // carry the same trace ID. Only LumoAuth gets a header from the SDK; a header for another host is the caller's.
+        TraceContext.BeginCall();
+        var explicitTrace = req.HeaderValues.TryGetValue(TraceContext.HeaderName, out var perCall) ? perCall
+            : ownOrigin && _headers.TryGetValue(TraceContext.HeaderName, out var preset) && req.SendsDefaultHeader(TraceContext.HeaderName) ? preset : null;
+        var traceparent = ownOrigin ? TraceContext.ForRequest(explicitTrace, _traceparentProvider) : TraceContext.Normalize(explicitTrace);
 
         Credential? credential = null;
         var dpop = Dpop;
@@ -319,7 +393,7 @@ public sealed class HttpTransport
             var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var (name, value) in _headers)
             {
-                if (req.SendsDefaultHeader(name))
+                if (ownOrigin && req.SendsDefaultHeader(name))
                 {
                     merged[name] = value;
                 }
@@ -328,9 +402,16 @@ public sealed class HttpTransport
             {
                 merged[name] = value;
             }
+            // A value that is not valid is never sent.
+            merged.Remove(TraceContext.HeaderName);
+            if (traceparent is not null)
+            {
+                merged[TraceContext.HeaderName] = traceparent;
+            }
+            RefuseAgentApiKeyMisuse(ownOrigin, form, merged);
             if (credential is null)
             {
-                credential = await ResolveCredentialAsync(merged, req, cancellationToken).ConfigureAwait(false);
+                credential = ownOrigin ? await ResolveCredentialAsync(merged, req, cancellationToken).ConfigureAwait(false) : default(Credential);
                 // A DPoP proof goes along with a DPoP-bound bearer token (with ath), and on a token-endpoint style call that asks for one (without).
                 withProof = dpop is not null && (credential.Value.DpopBound || req.WantsDpopProof);
             }
@@ -355,6 +436,52 @@ public sealed class HttpTransport
         }
     }
 
+    /// <summary>Whether a request goes to LumoAuth: the same scheme, host and port as <see cref="BaseUrl"/>.</summary>
+    private bool IsOwnOrigin(Uri target) => Uri.TryCreate(BaseUrl, UriKind.Absolute, out var own) && SameOrigin(own, target);
+
+    private static bool SameOrigin(Uri a, Uri b)
+        => string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
+           && string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase)
+           && a.Port == b.Port;
+
+    /// <summary>
+    /// Whether an address is a path (true) or a full URL (false). A path starts with one <c>/</c>, and a full URL with
+    /// <c>http://</c> or <c>https://</c>. Every other address is refused: joined to the base URL as text, an address such
+    /// as <c>@other.example/x</c> would name another host.
+    /// </summary>
+    /// <exception cref="LumoAuthValidationException">The address is neither, or it holds a control character or a backslash where a host is read.</exception>
+    internal static bool IsPath(string? address)
+    {
+        const string rule = "a request address is a path that starts with one \"/\", or a full http(s) URL";
+        if (string.IsNullOrEmpty(address))
+        {
+            throw new LumoAuthValidationException(rule + ", and this one is empty");
+        }
+        foreach (var c in address)
+        {
+            if (char.IsControl(c))
+            {
+                throw new LumoAuthValidationException(rule + ", and this one holds a control character");
+            }
+        }
+        var scheme = address.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? 8 : address.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? 7 : 0;
+        if (scheme > 0)
+        {
+            var end = address.IndexOfAny(new[] { '/', '?', '#' }, scheme);
+            var authority = end < 0 ? address[scheme..] : address[scheme..end];
+            if (authority.Length == 0 || authority.Contains('\\', StringComparison.Ordinal))
+            {
+                throw new LumoAuthValidationException(rule + ", and this one has no host or a backslash in the host");
+            }
+            return false;
+        }
+        if (address[0] != '/' || (address.Length > 1 && address[1] is '/' or '\\'))
+        {
+            throw new LumoAuthValidationException(rule);
+        }
+        return true;
+    }
+
     /// <summary>The credential of a request: a bearer token (DPoP-bound or not), an API key, or nothing.</summary>
     private readonly record struct Credential(string? Bearer, bool DpopBound, string? ApiKey);
 
@@ -368,6 +495,11 @@ public sealed class HttpTransport
         if (bearer is not null)
         {
             return new Credential(bearer, BearerIsDpopBound, null);
+        }
+        if (_agentApiKey is not null)
+        {
+            // The key of an API-key agent: Bearer, never bound to a proof key. This method runs for LumoAuth's own origin only.
+            return new Credential(_agentApiKey, false, null);
         }
         // API keys travel in X-API-Key, leaving Authorization free for bearer tokens. Sending both is a server-side error.
         return new Credential(null, false, _apiKey);
@@ -540,7 +672,12 @@ public sealed class HttpTransport
             message = $"HTTP {status} - {trimmed}";
         }
         TimeSpan? retryAfter = status == 429 ? ParseRetryAfter(response.Headers.RetryAfter) : null;
-        return LumoAuthApiException.Create(status, code, message, parsed, retryAfter);
+        var error = LumoAuthApiException.Create(status, code, message, parsed, retryAfter);
+        if (response.Headers.RetryAfter?.Delta is { } wait && wait >= TimeSpan.Zero && wait.TotalSeconds <= int.MaxValue)
+        {
+            error.RetryAfterSeconds = (int)wait.TotalSeconds;
+        }
+        return error;
     }
 
     /// <summary>Decodes a body: a JSON element when it parses, a string element otherwise, null when empty.</summary>

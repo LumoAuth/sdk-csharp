@@ -31,12 +31,31 @@ public sealed record WaitOptions(TimeSpan PollInterval, TimeSpan Timeout)
     /// <summary>JIT defaults: 5s polls, 5 minute deadline.</summary>
     public static readonly WaitOptions JitDefaults = new(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5));
 
+    /// <summary>Options with the default interval and the default wait: <c>new WaitOptions { Redeem = false }</c>.</summary>
+    public WaitOptions() : this(TimeSpan.Zero, TimeSpan.Zero)
+    {
+    }
+
+    /// <summary>
+    /// Whether <c>Approvals.RequireAsync</c> redeems one use of the approval before it returns. Default: true. Set it
+    /// to false for an approval with <c>max_uses</c> above 1 and for code that runs the action in another process,
+    /// and call <c>Approvals.RedeemAsync</c> right before each run. No other call reads this option.
+    /// </summary>
+    public bool Redeem { get; init; } = true;
+
+    /// <summary>
+    /// Called once by <c>Approvals.RequireAsync</c> and <c>RequestAndWaitAsync</c> with the answer of the create call,
+    /// before the wait starts. Use it to show <c>ApprovalUrl</c>, the page where the agent's owner answers. It is not
+    /// called when the request reached no one.
+    /// </summary>
+    public Action<ApprovalResult>? OnCreated { get; init; }
+
     /// <summary>This instance with any non-positive value replaced by the given defaults.</summary>
     public WaitOptions OrDefaults(WaitOptions defaults)
     {
         var interval = PollInterval > TimeSpan.Zero ? PollInterval : defaults.PollInterval;
         var limit = Timeout > TimeSpan.Zero ? Timeout : defaults.Timeout;
-        return new WaitOptions(interval, limit);
+        return this with { PollInterval = interval, Timeout = limit };
     }
 }
 
@@ -109,9 +128,111 @@ public sealed class LenientDateTimeOffsetConverter : JsonConverter<DateTimeOffse
 }
 
 /// <summary>
+/// Reads the answer of an authorization question. The value is true only for the JSON boolean <c>true</c>.
+/// The string <c>"true"</c>, the number <c>1</c>, <c>null</c>, an object and an array all read as false, so an answer
+/// of another type is never read as permission.
+/// </summary>
+public sealed class StrictTrueConverter : JsonConverter<bool>
+{
+    public override bool HandleNull => true;
+
+    public override bool Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.True)
+        {
+            return true;
+        }
+        if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+        {
+            reader.Skip();
+        }
+        return false;
+    }
+
+    public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options)
+    {
+        writer.WriteBooleanValue(value);
+    }
+}
+
+/// <summary>Reads a JSON string, and reads a value of every other type as null. Used for a status that must not fail the whole answer.</summary>
+public sealed class StringOrNullConverter : JsonConverter<string?>
+{
+    public override bool HandleNull => true;
+
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            return reader.GetString();
+        }
+        if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray)
+        {
+            reader.Skip();
+        }
+        return null;
+    }
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStringValue(value);
+        }
+    }
+}
+
+/// <summary>
 /// Reads an ID as text whether the server sends it as a JSON number or a string, so a numeric ID
 /// such as <c>81</c> reads as <c>"81"</c>. Writes the text as a JSON string.
 /// </summary>
+/// <summary>Reads a list of strings. A value that is not a list reads as empty, and an entry that is not a string is left out.</summary>
+public sealed class StringListOrEmptyConverter : JsonConverter<IReadOnlyList<string>>
+{
+    public override bool HandleNull => true;
+
+    public override IReadOnlyList<string> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return Array.Empty<string>();
+        }
+        return document.RootElement.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToArray();
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<string> value, JsonSerializerOptions options)
+        => JsonSerializer.Serialize(writer, value ?? Array.Empty<string>(), typeof(IEnumerable<string>), options);
+}
+
+/// <summary>Reads a whole number. A value of another type, or a number with a fraction, reads as null.</summary>
+public sealed class WholeNumberOrNullConverter : JsonConverter<int?>
+{
+    public override bool HandleNull => true;
+
+    public override int? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        return document.RootElement.ValueKind == JsonValueKind.Number && document.RootElement.TryGetInt32(out var number) ? number : null;
+    }
+
+    public override void Write(Utf8JsonWriter writer, int? value, JsonSerializerOptions options)
+    {
+        if (value is { } number)
+        {
+            writer.WriteNumberValue(number);
+        }
+        else
+        {
+            writer.WriteNullValue();
+        }
+    }
+}
+
 public sealed class IdAsStringConverter : JsonConverter<string?>
 {
     public override bool HandleNull => true;

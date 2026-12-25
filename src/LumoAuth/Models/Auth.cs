@@ -274,6 +274,46 @@ public sealed record WorkloadGrant(string Grant, int? ExpiresIn = null, string? 
 }
 
 /// <summary>
+/// An identity assertion (ID-JAG): a signed statement about a user that names the authorization server of another
+/// application. It is a grant, not an access token: present it once with
+/// <c>lumo.Auth.RedeemIdentityAssertionAsync</c>, and never send it as a bearer token.
+/// </summary>
+/// <param name="Assertion">The assertion.</param>
+/// <param name="ExpiresIn">Its lifetime in seconds, when LumoAuth names it.</param>
+/// <param name="Scope">The scope that the assertion carries, when LumoAuth names it.</param>
+/// <param name="Audience">The audience that was asked for.</param>
+public sealed record IdentityAssertion(string Assertion, int? ExpiresIn = null, string? Scope = null, string Audience = "")
+{
+    /// <summary>The scopes of <see cref="Scope"/>, split on whitespace.</summary>
+    public IReadOnlyList<string> Scopes => ModelHelpers.SplitScopes(Scope);
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Assertion = ").Append(ModelHelpers.Presence(Assertion)).Append(", ExpiresIn = ").Append(ExpiresIn)
+            .Append(", Scope = ").Append(Scope).Append(", Audience = ").Append(Audience);
+        return true;
+    }
+}
+
+/// <summary>
+/// A transaction token: a signed JWT that lasts 300 seconds and carries the user, the scope, the purpose and the
+/// requesting workload through a call chain. It is not an access token: send <see cref="Token"/> in a header of its
+/// own, such as <c>Txn-Token</c>, never as a bearer token.
+/// </summary>
+/// <param name="Token">The transaction token.</param>
+/// <param name="ExpiresIn">Its lifetime in seconds, when LumoAuth names it.</param>
+/// <param name="IssuedTokenType">Always <c>AuthResource.TransactionTokenType</c>.</param>
+public sealed record TransactionToken(string Token, int? ExpiresIn = null, string IssuedTokenType = "urn:ietf:params:oauth:token-type:txn_token")
+{
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("Token = ").Append(ModelHelpers.Presence(Token)).Append(", ExpiresIn = ").Append(ExpiresIn)
+            .Append(", IssuedTokenType = ").Append(IssuedTokenType);
+        return true;
+    }
+}
+
+/// <summary>
 /// An OIDC UserInfo response. Agent principals additionally carry <see cref="Capabilities"/> and
 /// <see cref="BudgetPolicy"/>; every other claim is in <see cref="Raw"/>.
 /// </summary>
