@@ -9,12 +9,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The contract lives in a sibling repo; check it out so the routes/errors/vector
-      # conformance tests run instead of skipping.
+      # The contract lives in its own repository. Check it out so that the routes, errors and
+      # vector tests run instead of skipping. It is private: without access they skip.
+      # actions/checkout only writes inside the workspace, so it goes into a subdirectory.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: LumoAuth/sdk-contract
-          path: ../sdk-contract
+          path: sdk-contract
         continue-on-error: true
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -23,11 +24,11 @@ jobs:
       - run: dotnet build --no-restore -c Release
       - run: dotnet test --no-build -c Release --logger "console;verbosity=normal"
         env:
-          LUMO_SDK_CONTRACT: ${{ github.workspace }}/../sdk-contract
+          LUMO_SDK_CONTRACT: ${{ github.workspace }}/sdk-contract
       - name: Routes.cs is generated from the contract
-        if: hashFiles('../sdk-contract/routes.json') != ''
+        if: hashFiles('sdk-contract/routes.json') != ''
         run: |
-          python3 ../sdk-contract/scripts/gen-csharp-routes.py /tmp/Routes.cs
+          python3 sdk-contract/scripts/gen-csharp-routes.py /tmp/Routes.cs
           diff -u src/LumoAuth/Routes.cs /tmp/Routes.cs
       - name: Release packages build (nupkg + snupkg)
         run: dotnet pack LumoAuth.sln --no-build -c Release -o out/
