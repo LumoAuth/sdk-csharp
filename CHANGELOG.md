@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-25
+
 ### Breaking changes
 
 The next release is a major version. Each entry has a migration line.
