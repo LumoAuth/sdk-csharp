@@ -46,6 +46,7 @@ internal sealed class LumoAuthOptionsFromStandardNames : IPostConfigureOptions<L
         options.BaseUrl = LumoAuthOptions.FirstNonBlank(options.BaseUrl, flat.Get(LumoAuthEnvironment.Url));
         options.OrgId = LumoAuthOptions.FirstNonBlank(options.OrgId, flat.Get(LumoAuthEnvironment.OrgId));
         options.CustomDomain = LumoAuthOptions.FirstNonBlank(options.CustomDomain, flat.Get(LumoAuthEnvironment.CustomDomain));
+        // An empty value in a configuration file is a placeholder: it counts as unset, as an empty environment variable does.
         options.ApiKey = LumoAuthOptions.FirstNonBlank(options.ApiKey, flat.Get(LumoAuthEnvironment.ApiKey));
         options.ClientId = LumoAuthOptions.FirstNonBlank(options.ClientId, flat.Get(LumoAuthEnvironment.ClientId));
         options.ClientSecret = LumoAuthOptions.FirstNonBlank(options.ClientSecret, flat.Get(LumoAuthEnvironment.ClientSecret));
@@ -69,6 +70,10 @@ internal sealed class LumoAgentOptionsFromStandardNames : IPostConfigureOptions<
         // An agent has one credential method. A method that the section or the code names is not joined by another
         // one from the standard names, and among the standard names the order is: private key, client secret, API key.
         var signs = options.ClientAssertionSigner is not null || !string.IsNullOrWhiteSpace(options.PrivateKey);
+        // An empty value in a configuration file is a placeholder: it counts as unset, as an empty environment variable does.
+        options.PrivateKey = LumoAuthOptions.FirstNonBlank(options.PrivateKey);
+        options.ClientSecret = LumoAuthOptions.FirstNonBlank(options.ClientSecret);
+        options.ApiKey = LumoAuthOptions.FirstNonBlank(options.ApiKey);
         var named = signs || !string.IsNullOrWhiteSpace(options.ClientSecret) || !string.IsNullOrWhiteSpace(options.ApiKey);
         if (!named)
         {

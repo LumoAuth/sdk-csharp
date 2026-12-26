@@ -300,7 +300,7 @@ using var lumo = new LumoAuthClient(new LumoAuthOptions
 | `AccessToken` | A fixed bearer token, for example a user's token for the length of one request. | none |
 | `TokenProvider` | A delegate (`ct => ...`) that returns a bearer token for each request. A non-empty token wins over the API key. | none |
 | `ClientId`, `ClientSecret` | The client ID and secret of a confidential application. Only the `lumo.Poppy` calls use them. The application's allowed scopes must include `poppy:verify`. | none |
-| `Timeout` | The timeout for each request. | 30 seconds |
+| `Timeout` | The timeout for each request, with the time to read the answer. An answer above 32 MiB, or 1 MiB for a discovery document or a key set, throws `LumoAuthNetworkException`. | 30 seconds |
 | `HttpClient` | Your own `HttpClient`, for proxies, custom TLS, resilience handlers or instrumentation. The SDK never disposes it. | an internal client with pooled connections |
 | `DefaultHeaders` | Headers that are added to every request, such as a trace header. | none |
 | `UserAgent` | Replaces the default `lumoauth-dotnet/<version>` user agent. | |
@@ -312,6 +312,8 @@ using var lumo = new LumoAuthClient(new LumoAuthOptions
 The constructor throws `LumoAuthConfigException` when no credential is configured and `CredentialOptional` is false. A `ClientId` with a `ClientSecret` counts as a credential. Two shortcuts cover the common cases: `LumoAuthClient.FromEnvironment()` and `new LumoAuthClient(apiKey, orgId)`.
 
 A `LumoAuthClient` is immutable and safe to share between threads. Build one for each credential and register it as a singleton. `lumo.WithAccessToken(token)` returns a client that has the same connection settings and the given user token.
+
+A value that you give must not be empty. An empty API key, access token or client secret throws, and the SDK does not use the environment or another credential in its place. The same is true for a subject: `CheckOptions.ForUser("")` and an approval request with an empty `OnBehalfOf` throw `LumoAuthValidationException`, and without a subject the check runs for the caller. Leave an option `null` when you do not want to set it. A credential with a line break, a control character or a non-ASCII character is refused too, and the error does not show it.
 
 ### `LumoAgent` options
 
@@ -781,7 +783,7 @@ builder.Services.AddAuthentication(LumoAuthDefaults.BearerScheme)
 builder.Services.AddAuthorization();
 ```
 
-The handler verifies each access token in your application, with the organization's public keys. It makes no request to LumoAuth for a token: it reads the keys once and keeps them for an hour. A token is accepted when all of these hold:
+The handler verifies each access token in your application, with the organization's public keys. It makes no request to LumoAuth for a token: it reads the keys and keeps them for ten minutes. A token is accepted when all of these hold:
 
 - It is a signed JWT with the type `at+jwt` (or its long name `application/at+jwt`) and an asymmetric algorithm, and the signature fits one of the organization's keys.
 - Its issuer is your organization, and it has not expired.
@@ -921,10 +923,12 @@ The session's token works for your own calls:
 
 ```csharp
 builder.Services.AddHttpClient("orders", c => c.BaseAddress = new Uri("https://api.example.com"))
-    .AddLumoAuthUserToken();                         // the signed-in user's token, with DPoP proofs, on every request
+    .AddLumoAuthUserToken();                         // the signed-in user's token, with DPoP proofs, for api.example.com
 
 app.MapGet("/token", async (LumoAuthSessionTokens tokens) => await tokens.GetAccessTokenAsync());
 ```
+
+The token goes only to the server of the client's `BaseAddress` and to LumoAuth. Name other servers in the call: `.AddLumoAuthUserToken("https://invoices.example.com")`. The scheme, the host and the port must match. A request to any other server throws `LumoAuthValidationException` and is not sent, so use another `HttpClient` for such a request. The client follows no redirect.
 
 `LumoAuthSessionTokens.GetAccessTokenAsync()` renews the access token a minute before it expires, with the same client authentication and DPoP key, and stores the new tokens in the session cookie. It keeps the ID token of the sign-in when LumoAuth sends none with the refresh, so the sign-out still carries `id_token_hint`. Concurrent requests of one session share one refresh. Call it before the response starts, because it writes the cookie. `ILumoAuthorization` and the `[Require…]` attributes use the same token, with DPoP.
 
@@ -1309,7 +1313,7 @@ await WireAsync(outcome.Token);
 
 `RequestAndWaitAsync` throws for everything that is not one of these four outcomes: no delivery, a failed request, and a status that the SDK does not know (`LumoAuthValidationException`).
 
-`OnBehalfOf` is optional. Without it, LumoAuth asks the user who is set as the agent's owner, and the agent needs no permission to act for users. The owner answers in the LumoAuth inbox, on the page at `ApprovalUrl`, or in the app. `Delivery` lists the places that the request reached.
+`OnBehalfOf` is optional. When it is left out or `null`, LumoAuth asks the user who is set as the agent's owner, and the agent needs no permission to act for users. The owner answers in the LumoAuth inbox, on the page at `ApprovalUrl`, or in the app. `Delivery` lists the places that the request reached.
 
 ```csharp
 ApprovalResult approval = await agent.Approvals.RequireAsync(new ApprovalRequest
@@ -1438,7 +1442,23 @@ When one agent hands a part of its work to another agent, give the second task t
 
 The permission request uses RFC 9396 `authorization_details`. LumoAuth approves low-risk requests at once. Higher-risk requests go to a human reviewer, and `RequestPermissionAsync` polls every 5 seconds for up to 5 minutes by default. A result that is still pending after the wait means that the wait timed out, not that the request was denied. Set `WaitForDecision = false` in `RequestOptions` to poll yourself with `StatusAsync`.
 
-`CallWithEscalationAsync(method, url)` makes the call with the agent's own token first. If the resource server answers 403 with an `Insufficient-Authorization-Details` header, the method requests exactly those permissions, waits for the decision and retries once with the JIT token. When the request is not approved, you get the original 403 response.
+`CallWithEscalationAsync(method, url, body, options)` makes the call with the agent's own token first. If the resource server answers 403 with an `Insufficient-Authorization-Details` header, the method requests exactly those permissions, waits for the decision and retries once with the JIT token. When the request is not approved, you get the original 403 response.
+
+The resource server chooses the permission, so you say what the agent may ask for:
+
+```csharp
+using HttpResponseMessage answer = await jit.CallWithEscalationAsync("GET", "https://files.acme.com/report_q4.pdf",
+    options: new JitContext.RequestOptions
+    {
+        AllowedOrigins = ["https://files.acme.com"],   // may get the agent's token
+        AllowedDetails = [new { type = "file_access", actions = new[] { "read" }, identifier = "report_q4.pdf" }],
+        // or decide in code: AllowDetails = (details, origin) => origin == "https://files.acme.com",
+    });
+```
+
+The request must be no broader than one entry of `AllowedDetails`. It has the same `type`, only list values that the entry lists, and the same value for every other member. It must state each member of the entry, and it may have no other member. Values are compared literally, so `*` is not a wildcard. For a pattern or a highest amount, use `AllowDetails`, which gets the requested details and the origin of the server. When you set both options, both must agree. A 403 that asks for a permission throws `LumoAuthPermissionDeniedException` when neither option is set or when they do not allow it. LumoAuth then gets no request.
+
+The URL must use `https`, or `http` on the same machine. The reviewer sees the origin of the API as the reason when you set no `Justification`. A DPoP-bound agent sends a proof with the call. The first request carries the agent's own token. It goes to LumoAuth, and to the origins in `AllowedOrigins`. A URL with another origin throws `LumoAuthValidationException`, and nothing is sent. An entry is an exact origin without a path. Write the list in your code. Never build it from the URL of the call, because that URL can come from a model or from the result of a tool.
 
 `DelegateOnBehalfOfAsync(userToken)` makes later requests act for a user. `EvaluateTaskAsync` reports the task's outcome. Disposing the context calls `CompleteTaskAsync`.
 
@@ -1479,6 +1499,12 @@ string childToken = await chain.DelegateToSubAgentAsync("session-1", summariserT
 IReadOnlyList<string> actors = DelegationChain.ActorChain(childToken);   // outermost actor first
 
 await chain.RevokeAsync("session-1");
+```
+
+The request helpers send the delegated token to LumoAuth only. A URL with another origin throws `LumoAuthValidationException`, and nothing is sent. To call another API, list its origin after the body:
+
+```csharp
+JsonElement? found = await chain.RequestJsonAsync("session-1", "GET", "https://api.acme.com/documents", null, ["https://api.acme.com"]);
 ```
 
 `ConsentUrl` asks for `openid`, your scopes and `offline_access` (`OfflineAccess = false` leaves it out), with PKCE (S256) and a random `state`. `HandleConsentCallbackAsync` checks the `state`, and the application redeems the code with the PKCE verifier. With the refresh token from `offline_access`, the application renews the person's token when it expires, and `RevokeAsync` revokes it at LumoAuth as the application. That ends the whole grant, including every delegated token that the agent got from it. Without an application, or for a token that you registered with `SetUserToken`, `RevokeAsync` only forgets the local state: the tokens stay valid until they expire. `RevokesAtServer(sessionId)` says which. The constructor `DelegationChain(agent, redirectUri)` is obsolete: it built the address with the agent's client ID, which LumoAuth refuses, so its `ConsentUrl` now throws `LumoAuthConfigException`.
@@ -1550,7 +1576,7 @@ For each request, the handler:
 - sends it as `Authorization: Bearer`, or for a DPoP-bound token as `Authorization: DPoP` with a new proof (and once more with the server's nonce after `use_dpop_nonce`);
 - after a 401 whose `WWW-Authenticate` names `resource_metadata`, reads that document once, only from the MCP server's own address. When the document names the same resource, the handler gets a new token and sends the request once more. When it names another resource, the handler sends nothing more, so a token for another server never goes to this one.
 
-The handler sends no token anywhere but to the MCP server and LumoAuth. For a user's delegated token, pass your own token source: `new McpAuthHandler((resource, ct) => lumo.Mcp.TokenDetailedAsync(resource, userToken, ct), resource) { InnerHandler = new SocketsHttpHandler() }`.
+The handler sends no token anywhere but to the MCP server and LumoAuth. A request to another scheme, host or port than the one of the resource throws `LumoAuthValidationException` and is not sent. The handler turns off redirects on its `InnerHandler`, so a redirect answer comes back to you. If the server redirects `/mcp` to `/mcp/`, configure the final address. For a user's delegated token, pass your own token source: `new McpAuthHandler((resource, ct) => lumo.Mcp.TokenDetailedAsync(resource, userToken, ct), resource) { InnerHandler = new SocketsHttpHandler { AllowAutoRedirect = false } }`.
 
 ### Authorize MCP tool calls
 
@@ -1920,7 +1946,7 @@ app.MapPost("/mcp", async (HttpRequest request, AccessTokenVerifier verifier) =>
 });
 ```
 
-The verifier reads the organization's keys from the discovery document and keeps them for an hour. An unknown `kid` makes it read them again, at most every 30 seconds. The checks, in order: `typ` is `at+jwt` or `application/at+jwt`, in exactly this spelling; `alg` is RS*, PS* or ES* (never `none` or HMAC); the key fits; the signature; `iss`; `aud` contains your resource; `exp` and `nbf` (60 seconds of skew); `sub`. A test token (`token_use=test`) is refused. For a DPoP-bound token (`cnf.jkt`), the proof of the request is checked too: the DPoP scheme, the proof's key, `htm`, `htu`, `iat`, `ath`, a nonce when you expect one, and a new `jti` of 16 to 512 characters (`ReplayCache`; share one across servers). A proof may be 60 seconds old and 60 seconds ahead of your clock. `ProofMaxAge` raises the age up to 300 seconds, and the verifier refuses a higher value when it is created. The verifier remembers each `jti` for the age plus 60 seconds, and it refuses a proof when the cache cannot record it. `RequireDpop` refuses tokens that are not bound. Each refusal is a `LumoAuthTokenException`: `Reason` names the check (`TOKEN_EXPIRED`, `TOKEN_WRONG_AUDIENCE`, `DPOP_REPLAYED`, …) and `OAuthError` is the error for your `WWW-Authenticate` answer. The claims give `Subject`, `AgentId`, `Actor` and `Act`, `Scopes`, `Capabilities`, `IsDpopBound`, `AuthorizationDetails` and every claim in `Claims`. A token that was revoked before its `exp` still passes; [introspect it](#introspect-a-token) for a call with consequences. This SDK does not verify transaction tokens.
+The verifier reads the organization's keys from the discovery document and keeps them for ten minutes. An unknown `kid` makes it read them again, at most every 30 seconds. When LumoAuth cannot be reached, the verifier uses the old keys until one hour after the last successful read. After that it refuses every token with the reason `TOKEN_KEYS_UNAVAILABLE`. RSA keys must have 2048 to 8192 bits. The checks, in order: `typ` is `at+jwt` or `application/at+jwt`, in exactly this spelling; `alg` is RS*, PS* or ES* (never `none` or HMAC); the key fits; the signature; `iss`; `aud` contains your resource; `exp` and `nbf` (60 seconds of skew); `sub`. A test token (`token_use=test`) is refused. A token whose `cnf` has no `jkt` is refused, because the verifier cannot check that binding. For a DPoP-bound token (`cnf.jkt`), the proof of the request is checked too: the DPoP scheme, the proof's key, `htm`, `htu`, `iat`, `ath`, a nonce when you expect one, and a new `jti` of 16 to 512 characters (`ReplayCache`; share one across servers). A proof may be 60 seconds old and 60 seconds ahead of your clock. `ProofMaxAge` raises the age up to 300 seconds, and the verifier refuses a higher value when it is created. The verifier remembers each `jti` for the age plus 60 seconds, and it refuses a proof when the cache cannot record it. `RequireDpop` refuses tokens that are not bound. Each refusal is a `LumoAuthTokenException`: `Reason` names the check (`TOKEN_EXPIRED`, `TOKEN_WRONG_AUDIENCE`, `DPOP_REPLAYED`, …) and `OAuthError` is the error for your `WWW-Authenticate` answer. The claims give `Subject`, `AgentId`, `Actor` and `Act`, `Scopes`, `Capabilities`, `IsDpopBound`, `AuthorizationDetails` and every claim in `Claims`. A token that was revoked before its `exp` still passes; [introspect it](#introspect-a-token) for a call with consequences. This SDK does not verify transaction tokens.
 
 ### Verify JIT tokens
 
@@ -1939,7 +1965,7 @@ The token must have `typ: JWT`, an RS*, PS* or ES* signature from the organizati
 
 ### Verify AAuth tokens on a resource server
 
-An API or MCP server that accepts agent tokens verifies them locally against the issuer's keys. `JwksCache` fetches the keys once and fetches them again when the keys rotate.
+An API or MCP server that accepts agent tokens verifies them locally against the issuer's keys. `JwksCache` keeps the keys for ten minutes and reads them again for an unknown `kid`, with the same limits as `AccessTokenVerifier`.
 
 ```csharp
 var keys = new JwksCache("https://app.lumoauth.dev/orgs/acme-corp/api/v1");
@@ -1967,6 +1993,10 @@ app.MapPost("/v1/items", async (HttpRequest request, JwksCache keys) =>
 });
 ```
 
+`VerifyProofOfPossession` accepts a signature once, and only when it is at most 300 seconds old. The signature must cover the method, the authority, the path, the query and the headers that the SDK's own signer covers. Call the method once for each request. The used signatures are in the memory of the process. If your API runs as several instances, pass a shared store in `new ProofOfPossessionOptions { ReplayCache = … }`. The store has the same interface as the one for DPoP proofs, `IDpopReplayCache`.
+
+`ToIncomingRequestAsync()` reads a body of up to 1 MiB and answers 413 for a larger one. `ToIncomingRequestAsync(maxBodyBytes)` sets another limit.
+
 On a [custom domain](#use-a-custom-domain), the AAuth issuer still has the platform form. AAuth tokens carry it as `iss`, and the agent addresses it as the audience. Do not write the custom domain as the issuer. Read the issuer from the domain once instead:
 
 ```csharp
@@ -1988,11 +2018,11 @@ using HttpResponseMessage raw = await lumo.RequestRawAsync("GET", lumo.OrgPath("
 
 `OrgPath("/x")` returns `/orgs/{orgId}/api/v1/x`. On a [custom domain](#use-a-custom-domain) it returns `/api/v1/x`, so build paths with it. If you write a path yourself, give it without the `/orgs/...` segment there. The SDK removes that segment from a path only when it names the client's own `OrgId`.
 
-The address is a path that starts with one `/`, or a full `http(s)` URL of the same origin as the base URL. The client sends its credential and its `DefaultHeaders` only to that origin. An address without a leading slash, an address such as `//host/x` or `@host/x`, and a URL of another server throw `LumoAuthValidationException` before any request. Calls that are made for other servers still reach them, and they carry only their own token: `JitContext.CallAsync` with a JIT token, a delegated request of `DelegationChain`, and an AAuth-signed request.
+The address is a path that starts with one `/`, or a full `http(s)` URL of the same origin as the base URL. The client sends its credential and its `DefaultHeaders` only to that origin. An address without a leading slash, an address such as `//host/x` or `@host/x`, and a URL of another server throw `LumoAuthValidationException` before any request. Calls that are made for other servers still reach them, and they carry only their own token: `JitContext.CallAsync` with a JIT token, `JitContext.CallWithEscalationAsync` with the agent's token and then a JIT token, a delegated request of `DelegationChain`, and an AAuth-signed request.
 
 The HTTP client that the SDK creates follows no redirect: a redirect answer is a `LumoAuthApiException` with the 3xx status. The `LumoAuth` client of the ASP.NET Core integration and the backchannel of its OpenID Connect scheme follow none either. When you pass your own `HttpClient` in the options, give it a handler with `AllowAutoRedirect = false`. .NET removes the `Authorization` header when it follows a redirect, but it keeps `X-API-Key` and, for a 307 or 308 answer, the request body.
 
-`ApiClientConfigAsync()` returns the base path, the credential header and the `HttpClient`, so that a client generated from the OpenAPI document can use the same settings. The generated client does not work on a custom domain, because it builds every path with `/orgs/{orgId}`.
+`ApiClientConfigAsync()` returns the base path, the credential header and the `HttpClient`, so that a client generated from the OpenAPI document can use the same settings. Pass this `HttpClient` to each API class: `new AdminAgentsApi(cfg.HttpClient, configuration)`. It follows no redirect and sends only to LumoAuth. If you gave the SDK your own `HttpClient`, you get that one back, with its own redirect setting. The generated client does not work on a custom domain, because it builds every path with `/orgs/{orgId}`.
 
 ## Errors
 

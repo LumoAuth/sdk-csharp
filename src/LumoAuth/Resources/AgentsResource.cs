@@ -116,8 +116,9 @@ public sealed class AgentsResource
         {
             throw new LumoAuthValidationException("a connection ID is required (conn_...)");
         }
+        SafeValues.RefuseBlank(userId, nameof(userId));
         var body = new Dictionary<string, object?>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(userId))
+        if (userId is not null)
         {
             body["user_id"] = userId;
         }

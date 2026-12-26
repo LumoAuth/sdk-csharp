@@ -39,6 +39,9 @@ public sealed record McpAuthHandlerOptions
 /// server's own origin). When its <c>resource</c> is the configured one, it gets a new token and sends the request once
 /// more; when it names another resource, it sends nothing more, so no token for another server ever goes to this one.</item>
 /// </list>
+/// The token goes only to the origin (scheme, host and port) of the resource. A request to another origin throws
+/// <see cref="LumoAuthValidationException"/> before a token is asked for, and no redirect is followed: the handler
+/// switches redirects off on its inner <see cref="SocketsHttpHandler"/> or <see cref="HttpClientHandler"/>.
 /// The token never appears in a log or in <see cref="object.ToString"/>.
 /// </summary>
 public sealed class McpAuthHandler : DelegatingHandler
@@ -49,6 +52,8 @@ public sealed class McpAuthHandler : DelegatingHandler
     private readonly IDpopProofProvider? _dpop;
     private readonly McpAuthHandlerOptions _options;
     private readonly TimeProvider _time;
+    private readonly Uri _resourceUri;
+    private volatile bool _redirectsOff;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private McpToken? _token;
     private DateTimeOffset _renewAt = DateTimeOffset.MinValue;
@@ -73,12 +78,13 @@ public sealed class McpAuthHandler : DelegatingHandler
             throw new LumoAuthConfigException("the resource must be the MCP server's resource URI, for example https://mcp.example.com/mcp");
         }
         Resource = resource;
+        _resourceUri = parsed;
         _dpop = dpop;
         _options = options ?? new McpAuthHandlerOptions();
         _time = _options.TimeProvider ?? TimeProvider.System;
     }
 
-    /// <summary>An <see cref="HttpClient"/> with this handler in front of <paramref name="inner"/> (default: a new <see cref="SocketsHttpHandler"/>).</summary>
+    /// <summary>An <see cref="HttpClient"/> with this handler in front of <paramref name="inner"/> (default: a new <see cref="SocketsHttpHandler"/>). It follows no redirect.</summary>
     public static HttpClient CreateHttpClient(LumoAgent agent, string resource, HttpMessageHandler? inner = null, McpAuthHandlerOptions? options = null)
         => new(new McpAuthHandler(agent, resource, options) { InnerHandler = inner ?? new SocketsHttpHandler() });
 
@@ -91,6 +97,12 @@ public sealed class McpAuthHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.RequestUri is not { IsAbsoluteUri: true } target || !SafeValues.SameOrigin(target, _resourceUri))
+        {
+            throw new LumoAuthValidationException(
+                $"this HttpClient sends the MCP token only to {SafeValues.Origin(_resourceUri)}, the origin of its resource. Use another HttpClient for other servers");
+        }
+        RefuseRedirects();
         if (request.Content is not null)
         {
             // The request may go out twice (a nonce or a new token), so its body must be readable twice.
@@ -118,11 +130,33 @@ public sealed class McpAuthHandler : DelegatingHandler
         return await SendWithTokenAsync(request, token, null, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>A redirect would take the token or the body to an address that nobody checked.</summary>
+    private void RefuseRedirects()
+    {
+        if (_redirectsOff)
+        {
+            return;
+        }
+        try
+        {
+            SafeValues.RefuseRedirects(InnerHandler);
+        }
+        catch (InvalidOperationException e)
+        {
+            throw new LumoAuthConfigException("the inner handler of McpAuthHandler follows redirects and was used before, so this cannot be changed: set AllowAutoRedirect = false on it", e);
+        }
+        _redirectsOff = true;
+    }
+
     private bool IsDpop(McpToken token)
         => _dpop is not null && string.Equals(token.TokenType, DpopProofSigner.Scheme, StringComparison.OrdinalIgnoreCase);
 
     private async Task<HttpResponseMessage> SendWithTokenAsync(HttpRequestMessage request, McpToken token, string? nonce, CancellationToken cancellationToken)
     {
+        if (!SafeValues.FitsHeader(token.AccessToken))
+        {
+            throw new LumoAuthValidationException(SafeValues.BadCredential("the MCP token"));
+        }
         request.Headers.Remove("DPoP");
         if (IsDpop(token))
         {
@@ -195,7 +229,16 @@ public sealed class McpAuthHandler : DelegatingHandler
         {
             return false;
         }
-        var metadata = Json.TryParse(await answer.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
+        byte[] document;
+        try
+        {
+            document = await HttpTransport.ReadLimitedAsync(answer.Content, HttpTransport.MaxDocumentBytes, metadataUri, cancellationToken).ConfigureAwait(false);
+        }
+        catch (LumoAuthNetworkException)
+        {
+            return false;
+        }
+        var metadata = Json.TryParse(document);
         ResourceMetadata = metadata;
         var resource = Json.GetString(metadata, "resource");
         if (resource is not null && resource.TrimEnd('/') == Resource.TrimEnd('/'))

@@ -10,19 +10,44 @@ namespace LumoAuth.AspNetCore;
 /// var claims = await AAuthVerifier.VerifyAuthTokenAsync(bearer, await keys.VerifyOptionsAsync("https://api.example.com"));
 /// claims.VerifyProofOfPossession(await Request.ToIncomingRequestAsync());
 /// </code>
-/// The body is read with buffering enabled and rewound, so model binding still sees it.
+/// The body is read with buffering enabled and rewound, so model binding still sees it. A body above 1 MiB is
+/// refused with status 413; the overload with a limit takes a larger one.
 /// </summary>
 public static class LumoAuthHttpRequestExtensions
 {
-    public static async Task<IncomingRequest> ToIncomingRequestAsync(this HttpRequest request, CancellationToken cancellationToken = default)
+    /// <summary>The largest body that <see cref="ToIncomingRequestAsync(HttpRequest, CancellationToken)"/> reads: 1 MiB.</summary>
+    public const long DefaultMaxBodyBytes = 1024 * 1024;
+
+    /// <summary>The request with its body, up to 1 MiB.</summary>
+    /// <exception cref="BadHttpRequestException">The body is larger (status 413).</exception>
+    public static Task<IncomingRequest> ToIncomingRequestAsync(this HttpRequest request, CancellationToken cancellationToken = default)
+        => ToIncomingRequestAsync(request, DefaultMaxBodyBytes, cancellationToken);
+
+    /// <summary>The request with its body, up to <paramref name="maxBodyBytes"/>. The body is in memory once, so keep the limit low.</summary>
+    /// <exception cref="BadHttpRequestException">The body is larger (status 413).</exception>
+    public static async Task<IncomingRequest> ToIncomingRequestAsync(this HttpRequest request, long maxBodyBytes, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         byte[]? body = null;
-        if (request.ContentLength is > 0 || request.Headers.ContainsKey("Transfer-Encoding"))
+        // An HTTP/2 request can have a body and no length, so only a stated length of zero skips the read.
+        if (request.ContentLength is not 0)
         {
+            if (request.ContentLength > maxBodyBytes)
+            {
+                throw TooLarge(maxBodyBytes);
+            }
             request.EnableBuffering();
             using var buffer = new MemoryStream();
-            await request.Body.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+            var part = new byte[16 * 1024];
+            int count;
+            while ((count = await request.Body.ReadAsync(part, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                if (buffer.Length + count > maxBodyBytes)
+                {
+                    throw TooLarge(maxBodyBytes);
+                }
+                buffer.Write(part, 0, count);
+            }
             request.Body.Position = 0;
             body = buffer.ToArray();
         }
@@ -30,6 +55,8 @@ public static class LumoAuthHttpRequestExtensions
         var url = $"{request.Scheme}://{request.Host}{request.PathBase}{request.Path}{request.QueryString}";
         return new IncomingRequest(request.Method, new Uri(url), headers, body);
     }
+
+    private static BadHttpRequestException TooLarge(long limit) => new($"the request body is larger than {limit} bytes", StatusCodes.Status413PayloadTooLarge);
 
     /// <summary>The bearer token of a request, or null when the Authorization header is absent or not a bearer credential.</summary>
     public static string? GetBearerToken(this HttpRequest request)

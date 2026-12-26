@@ -36,6 +36,13 @@ public class ServiceRegistrationTests
     }
 
     [Fact]
+    public void AnEmptyValueInTheConfigurationCountsAsUnset()
+    {
+        using var sp = Build(new() { ["LumoAuth:OrgId"] = "acme", ["LumoAuth:ApiKey"] = "", ["LumoAuth:AccessToken"] = "user-token" });
+        Assert.Null(sp.GetRequiredService<LumoAuthClient>().Transport.ApiKey);
+    }
+
+    [Fact]
     public void ASectionCanBePassedDirectly()
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Lumo:OrgId"] = "acme", ["Lumo:ApiKey"] = "k" }).Build();

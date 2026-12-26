@@ -41,10 +41,10 @@ public sealed class LumoAuthOptions
     /// </summary>
     public string? CustomDomain { get; set; }
 
-    /// <summary>Authenticates with a tenant API key, sent as <c>X-API-Key</c>. The usual choice for backends. Defaults to <c>$LUMOAUTH_API_KEY</c>.</summary>
+    /// <summary>Authenticates with a tenant API key, sent as <c>X-API-Key</c>. The usual choice for backends. Defaults to <c>$LUMOAUTH_API_KEY</c>. An empty value is an error; null means "not set".</summary>
     public string? ApiKey { get; set; }
 
-    /// <summary>Authenticates with a fixed bearer token, for example a user's token inside one request. For tokens that expire, prefer <see cref="TokenProvider"/>.</summary>
+    /// <summary>Authenticates with a fixed bearer token, for example a user's token inside one request. For tokens that expire, prefer <see cref="TokenProvider"/>. An empty value is an error; null means "not set".</summary>
     public string? AccessToken { get; set; }
 
     /// <summary>Resolves a bearer token per request. A provider that returns a token wins over the API key; the two are never sent together.</summary>
@@ -108,6 +108,9 @@ public sealed class LumoAuthOptions
     /// </summary>
     internal string? AgentApiKey { get; set; }
 
+    /// <summary>The options name the only credential, or none: no API key is read from the environment.</summary>
+    internal bool IgnoreEnvironmentApiKey { get; set; }
+
     /// <summary>A copy of these options; the client keeps one so later edits to the original do not leak in.</summary>
     public LumoAuthOptions Clone()
     {
@@ -131,6 +134,7 @@ public sealed class LumoAuthOptions
             Dpop = Dpop,
             BearerTokenType = BearerTokenType,
             AgentApiKey = AgentApiKey,
+            IgnoreEnvironmentApiKey = IgnoreEnvironmentApiKey,
         };
     }
 
@@ -153,11 +157,14 @@ public sealed class LumoAuthOptions
     /// <summary>The options with environment fallbacks applied, as a transport config.</summary>
     internal Internal.HttpTransport.Config ToTransportConfig()
     {
-        var provider = TokenProvider ?? (string.IsNullOrEmpty(AccessToken) ? null : TokenProviders.Fixed(AccessToken));
+        // A credential that is given and empty is an error. A fallback to the environment would send another identity.
+        var apiKey = Internal.SafeValues.ConfiguredCredential(ApiKey, nameof(ApiKey));
+        var accessToken = Internal.SafeValues.ConfiguredCredential(AccessToken, nameof(AccessToken));
+        var provider = TokenProvider ?? (accessToken is null ? null : TokenProviders.Fixed(accessToken));
         return new Internal.HttpTransport.Config(
             FirstNonBlank(BaseUrl, Env(EnvBaseUrl), DefaultBaseUrl),
             FirstNonBlank(OrgId, Env(EnvOrgId)),
-            FirstNonBlank(ApiKey, Env(EnvApiKey)),
+            apiKey ?? (IgnoreEnvironmentApiKey ? null : Env(EnvApiKey)),
             provider,
             Timeout,
             HttpClient,

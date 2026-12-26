@@ -1,11 +1,14 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using LumoAuth.Errors;
+using LumoAuth.Internal;
 using LumoAuth.Jose;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Options;
 
 namespace LumoAuth.AspNetCore.Authentication;
@@ -20,7 +23,7 @@ internal sealed class LumoAuthSessionOptions
 /// The tokens of the signed-in user's session (saved by the OpenID Connect sign-in with <c>SaveTokens</c>), kept fresh.
 /// <code>
 /// app.MapGet("/orders", async (LumoAuthSessionTokens tokens) => (await tokens.GetAccessTokenAsync()) is { } token ? … : Results.Challenge());
-/// builder.Services.AddHttpClient("orders").AddLumoAuthUserToken();   // the token, and DPoP proofs, on every request
+/// builder.Services.AddHttpClient("orders").AddLumoAuthUserToken("https://orders.example.com");   // the token, and DPoP proofs, for this server
 /// </code>
 /// <see cref="GetAccessTokenAsync"/> renews the access token a minute before it expires, with the application's client
 /// authentication (secret or <c>private_key_jwt</c>) and, with <c>UseDpop</c>, a DPoP proof of the session's key. It
@@ -171,19 +174,32 @@ public sealed class LumoAuthSessionTokens
 /// <summary>
 /// Puts the signed-in user's LumoAuth token on the requests of an <see cref="HttpClient"/> (see
 /// <c>AddLumoAuthUserToken()</c>): <see cref="LumoAuthSessionTokens.AuthorizeAsync"/>, and one more attempt with the
-/// server's nonce after a 401 <c>use_dpop_nonce</c>. A request without a session goes out without a token.
+/// server's nonce after a 401 <c>use_dpop_nonce</c>. A request without a session goes out without a token. A request to
+/// a server that the application did not name is refused, with and without a session.
 /// </summary>
 internal sealed class LumoAuthUserTokenHandler : DelegatingHandler
 {
     private readonly IHttpContextAccessor _accessor;
+    private readonly LumoAuthUserTokenOrigins _origins;
+    private readonly Uri? _lumoAuth;
 
-    public LumoAuthUserTokenHandler(IHttpContextAccessor accessor)
+    public LumoAuthUserTokenHandler(IHttpContextAccessor accessor, LumoAuthUserTokenOrigins origins, LumoAuthClient? lumo)
     {
         _accessor = accessor;
+        _origins = origins;
+        _lumoAuth = lumo is null ? null : new Uri(lumo.BaseUrl);
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        if (request.RequestUri is not { IsAbsoluteUri: true } target
+            || !(_origins.Allows(target) || (_lumoAuth is not null && SafeValues.SameOrigin(_lumoAuth, target))))
+        {
+            var origin = request.RequestUri is { IsAbsoluteUri: true } uri ? SafeValues.Origin(uri) : "an unknown server";
+            throw new LumoAuthValidationException(
+                $"this HttpClient carries the signed-in user's LumoAuth token, and {origin} is not a server that it may go to. "
+                + "Name the server: AddLumoAuthUserToken(\"https://orders.example.com\"), or set the BaseAddress in AddHttpClient. Use another HttpClient for other servers");
+        }
         var tokens = _accessor.HttpContext?.RequestServices.GetService<LumoAuthSessionTokens>();
         if (tokens is null || !await tokens.AuthorizeAsync(request, null, cancellationToken).ConfigureAwait(false))
         {
@@ -213,15 +229,36 @@ internal sealed class LumoAuthUserTokenHandler : DelegatingHandler
 public static class LumoAuthUserTokenHttpClientBuilderExtensions
 {
     /// <summary>
-    /// Sends the signed-in user's LumoAuth token (with DPoP proofs when the sign-in uses <c>UseDpop</c>) on every request
+    /// Sends the signed-in user's LumoAuth token (with DPoP proofs when the sign-in uses <c>UseDpop</c>) with the requests
     /// of this client, renewing it as needed. Needs <c>AddLumoAuthWebAppAuthentication</c> (or <c>AddLumoAuthOpenIdConnect</c>)
     /// with <c>SaveTokens</c>.
+    /// <para>The token goes to the server of the client's <see cref="HttpClient.BaseAddress"/>, when
+    /// <c>AddHttpClient</c> or <c>ConfigureHttpClient</c> sets it, and to LumoAuth. A request to any other server throws
+    /// <see cref="LumoAuthValidationException"/> and is not sent: name such a server with the other overload. The client
+    /// follows no redirect.</para>
     /// </summary>
-    public static IHttpClientBuilder AddLumoAuthUserToken(this IHttpClientBuilder builder)
+    public static IHttpClientBuilder AddLumoAuthUserToken(this IHttpClientBuilder builder) => Add(builder, Array.Empty<string>());
+
+    /// <summary>
+    /// <see cref="AddLumoAuthUserToken(IHttpClientBuilder)"/> for a client that calls these servers too. An entry is an
+    /// origin: the scheme, the host and the port count, and a path does not.
+    /// </summary>
+    /// <exception cref="LumoAuthConfigException">an entry is not an http(s) address</exception>
+    public static IHttpClientBuilder AddLumoAuthUserToken(this IHttpClientBuilder builder, params string[] origins)
+    {
+        ArgumentNullException.ThrowIfNull(origins);
+        return Add(builder, origins);
+    }
+
+    private static IHttpClientBuilder Add(IHttpClientBuilder builder, string[] origins)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        var allowed = new LumoAuthUserTokenOrigins(origins);
         builder.Services.AddHttpContextAccessor();
-        builder.Services.AddTransient<LumoAuthUserTokenHandler>();
-        return builder.AddHttpMessageHandler<LumoAuthUserTokenHandler>();
+        // The last action of the client's configuration, so it sees the base address that the application set.
+        builder.Services.PostConfigure<HttpClientFactoryOptions>(builder.Name, o => o.HttpClientActions.Add(client => allowed.Add(client.BaseAddress)));
+        LumoAuthHttpClientSafety.RefuseRedirects(builder);
+        LumoAuthHttpClientSafety.RedactHeaders(builder);
+        return builder.AddHttpMessageHandler(sp => new LumoAuthUserTokenHandler(sp.GetRequiredService<IHttpContextAccessor>(), allowed, sp.GetService<LumoAuthClient>()));
     }
 }

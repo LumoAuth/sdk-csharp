@@ -194,6 +194,8 @@ public sealed record EnrollmentResult : IRawPayload<EnrollmentResult>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public EnrollmentResult WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>

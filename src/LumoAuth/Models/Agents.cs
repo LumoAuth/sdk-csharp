@@ -39,6 +39,8 @@ public sealed record AgentAskResult : IRawPayload<AgentAskResult>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AgentAskResult WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>
@@ -127,6 +129,8 @@ public sealed record AgentBudget : IRawPayload<AgentBudget>
         || Reached(HardLimitUsd, CostTodayUsd));
 
     private static bool Reached(double? limit, double used) => limit is > 0 && used >= limit.Value;
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>Reads and writes <see cref="AgentBudget"/> from the whole JSON object, leniently (see its remarks).</summary>
@@ -258,6 +262,8 @@ public sealed record UsageReportResult : IRawPayload<UsageReportResult>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public UsageReportResult WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>The tokens and cost that LumoAuth added to the agent's budget windows.</summary>
@@ -279,6 +285,8 @@ public sealed record AgentIdentity : IRawPayload<AgentIdentity>
 
     /// <summary>The agent's identity ID, when the server sent one.</summary>
     public string? Id => Identity.TryGetValue("id", out var id) && id.ValueKind != JsonValueKind.Null ? id.ToString() : null;
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>The response to registering an agent.</summary>
@@ -292,6 +300,8 @@ public sealed record AgentRegistration : IRawPayload<AgentRegistration>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AgentRegistration WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>
@@ -396,6 +406,8 @@ public sealed record AgentConnections : IRawPayload<AgentConnections>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AgentConnections WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>The calling agent, as the token vault names it.</summary>

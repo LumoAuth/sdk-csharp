@@ -10,7 +10,7 @@ namespace LumoAuth.AAuth;
 /// <para><see cref="VerifyAuthTokenAsync"/> checks an <c>auth+jwt</c> against the issuing
 /// organization's JWKS plus <c>typ</c>, <c>iss</c>, <c>aud</c> and <c>exp</c>: the same checks the
 /// LumoAuth server performs, revocation excepted. Then enforce proof-of-possession over the incoming
-/// request with <see cref="AAuthClaims.VerifyProofOfPossession"/>:</para>
+/// request with <see cref="AAuthClaims.VerifyProofOfPossession(IncomingRequest)"/>:</para>
 /// <code>
 /// var claims = await AAuthVerifier.VerifyAuthTokenAsync(bearer, new VerifyOptions(issuer, "https://api.example.com"));
 /// claims.VerifyProofOfPossession(new IncomingRequest(method, uri, headers, body));
@@ -56,7 +56,9 @@ public static class AAuthVerifier
         }
 
         var jwks = options.Jwks ?? await FetchIssuerJwksAsync(options.Issuer, options.HttpClient, cancellationToken).ConfigureAwait(false);
-        var jwk = jwks.Find(kid) ?? throw new LumoAuthValidationException($"no key with kid \"{kid}\" in the issuer JWKS");
+        var jwk = jwks.Find(kid)
+                  ?? (options.Cache is { } cache ? await cache.FindAsync(kid, cancellationToken).ConfigureAwait(false) : null)
+                  ?? throw new LumoAuthValidationException($"no key with kid \"{kid}\" in the issuer JWKS");
         if (!AAuthPublicKey.AlgMatchesKeyType(alg, jwk.Kty))
         {
             throw new LumoAuthValidationException($"algorithm {alg} is incompatible with key type {jwk.Kty}");
@@ -156,7 +158,7 @@ public static class AAuthVerifier
     /// <summary>The <c>issuer</c> member of the AAuth issuer metadata document that the transport's organization serves.</summary>
     internal static async Task<string> DiscoverIssuerAsync(HttpTransport transport, CancellationToken cancellationToken)
     {
-        var metadata = await transport.CallAsync<AAuthIssuerMetadata>(Routes.AAuthIssuerMetadata, null, ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false);
+        var metadata = await transport.CallAsync<AAuthIssuerMetadata>(Routes.AAuthIssuerMetadata, null, ApiRequest.Empty().NoAuth().ForDocument(), cancellationToken).ConfigureAwait(false);
         var issuer = metadata?.Issuer?.Trim();
         if (string.IsNullOrEmpty(issuer)
             || !Uri.TryCreate(issuer, UriKind.Absolute, out var uri)
@@ -173,7 +175,7 @@ public static class AAuthVerifier
         var transport = new HttpTransport(new HttpTransport.Config(issuer, null, null, null, null, httpClient, false, null, null));
         try
         {
-            var jwks = await transport.SendAsync<Jwks>("GET", "/aauth/jwks.json", ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false);
+            var jwks = await transport.SendAsync<Jwks>("GET", "/aauth/jwks.json", ApiRequest.Empty().NoAuth().ForDocument(), cancellationToken).ConfigureAwait(false);
             if (jwks is null || jwks.Keys.Count == 0)
             {
                 throw new LumoAuthValidationException("the issuer JWKS contains no keys");
@@ -247,57 +249,43 @@ public static class AAuthVerifier
 public sealed class JwksCache
 {
     private readonly string _issuer;
-    private readonly TimeSpan _ttl;
     private readonly HttpClient? _httpClient;
-    private readonly SemaphoreSlim _lock = new(1, 1);
-    private Jwks? _keys;
-    private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
+    private readonly Tokens.KeyCache _cache;
 
-    /// <summary>A cache for one issuer; a non-positive TTL means one hour.</summary>
+    /// <summary>A cache for one issuer. The TTL is ten minutes when it is null, not positive or longer than that.</summary>
     public JwksCache(string issuer, TimeSpan? ttl = null, HttpClient? httpClient = null)
+        : this(issuer, ttl, httpClient, null)
+    {
+    }
+
+    /// <param name="timeProvider">The clock. Null means the system clock.</param>
+    public JwksCache(string issuer, TimeSpan? ttl, HttpClient? httpClient, TimeProvider? timeProvider)
     {
         _issuer = issuer ?? throw new ArgumentNullException(nameof(issuer));
-        _ttl = ttl is { } t && t > TimeSpan.Zero ? t : TimeSpan.FromHours(1);
         _httpClient = httpClient;
+        _cache = new Tokens.KeyCache(() => AAuthVerifier.FetchIssuerJwksAsync(_issuer, _httpClient), ttl, timeProvider);
     }
 
     public string Issuer => _issuer;
 
-    /// <summary>The cached key set, fetched when absent or stale.</summary>
-    public async Task<Jwks> GetAsync(CancellationToken cancellationToken = default)
-    {
-        if (_keys is { } cached && DateTimeOffset.UtcNow < _expiresAt)
-        {
-            return cached;
-        }
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (_keys is { } again && DateTimeOffset.UtcNow < _expiresAt)
-            {
-                return again;
-            }
-            var fresh = await AAuthVerifier.FetchIssuerJwksAsync(_issuer, _httpClient, cancellationToken).ConfigureAwait(false);
-            _keys = fresh;
-            _expiresAt = DateTimeOffset.UtcNow + _ttl;
-            return fresh;
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
+    /// <summary>
+    /// The cached key set, fetched when absent or stale. When a new fetch fails, the old keys stay in use until one hour
+    /// after the last fetch that succeeded. After that the exception of the fetch is thrown.
+    /// </summary>
+    public Task<Jwks> GetAsync(CancellationToken cancellationToken = default) => _cache.GetAsync(cancellationToken);
 
-    /// <summary>Drops the cached keys, forcing the next <see cref="GetAsync"/> to refetch. Call it when verification fails on an unknown kid.</summary>
-    public void Invalidate()
-    {
-        _keys = null;
-        _expiresAt = DateTimeOffset.MinValue;
-    }
+    /// <summary>The key with this <c>kid</c>. An unknown one causes one new fetch, at most every 30 seconds.</summary>
+    internal Task<Jwk?> FindAsync(string kid, CancellationToken cancellationToken) => _cache.FindAsync(kid, cancellationToken);
+
+    /// <summary>
+    /// Drops the cached keys, forcing the next <see cref="GetAsync"/> to refetch. An unknown <c>kid</c> needs no call:
+    /// with the options of <see cref="VerifyOptionsAsync"/> the verifier fetches the keys again by itself.
+    /// </summary>
+    public void Invalidate() => _cache.Invalidate();
 
     /// <summary>Verify options for this issuer that use the cached keys.</summary>
     public async Task<VerifyOptions> VerifyOptionsAsync(string resource, CancellationToken cancellationToken = default)
     {
-        return new VerifyOptions(_issuer, resource) { Jwks = await GetAsync(cancellationToken).ConfigureAwait(false), HttpClient = _httpClient };
+        return new VerifyOptions(_issuer, resource) { Jwks = await GetAsync(cancellationToken).ConfigureAwait(false), HttpClient = _httpClient, Cache = this };
     }
 }

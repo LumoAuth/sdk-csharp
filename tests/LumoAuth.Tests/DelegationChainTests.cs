@@ -179,4 +179,88 @@ public class DelegationChainTests
         Assert.Equal("user:ada", DelegationResource.TokenSubject(token));
         Assert.Throws<LumoAuthValidationException>(() => DelegationResource.DecodeJwtPayload("not-a-jwt"));
     }
+
+    /// <summary>A chain whose next exchange waits, so that something else can happen while it is under way.</summary>
+    private (DelegationChain Chain, TaskCompletionSource Started, TaskCompletionSource Go) Held(int expiresIn = 600)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _server.On("/orgs/acme/api/v1/oauth/token", request =>
+        {
+            var form = request.Form();
+            if (form["grant_type"] == "client_credentials")
+            {
+                return Reply.Json(new { access_token = "agent-token", expires_in = 3600 });
+            }
+            started.TrySetResult();
+            go.Task.Wait(TimeSpan.FromSeconds(10));
+            return Reply.Json(new { access_token = "for-" + form["subject_token"], expires_in = expiresIn });
+        });
+        return (new DelegationChain(_server.NewAgent()), started, go);
+    }
+
+    [Fact]
+    public async Task AnExchangeThatIsUnderWayAddsNothingAfterARevocation()
+    {
+        var (chain, started, go) = Held();
+        chain.SetUserToken("s1", "ada");
+        var exchange = Task.Run(() => chain.DelegatedTokenAsync("s1"));
+        await started.Task;
+        await chain.RevokeAsync("s1");
+        go.SetResult();
+        await Assert.ThrowsAsync<LumoAuthConfigException>(() => exchange);
+        Assert.False(chain.HasDelegation("s1"));
+    }
+
+    [Fact]
+    public async Task AnExchangeThatIsUnderWayDoesNotOutliveTheUserToken()
+    {
+        var (chain, started, go) = Held();
+        chain.SetUserToken("s1", "ada");
+        var exchange = Task.Run(() => chain.DelegatedTokenAsync("s1"));
+        await started.Task;
+        chain.SetUserToken("s1", "grace");
+        go.SetResult();
+        Assert.Equal("for-grace", await exchange);
+        Assert.Equal("for-grace", await chain.DelegatedTokenAsync("s1"));
+    }
+
+    [Fact]
+    public async Task ADelegatedTokenIsRenewedWithItsScopesBeforeItExpires()
+    {
+        var (chain, _, go) = Held(expiresIn: 1);
+        go.SetResult();
+        chain.SetUserToken("s1", "ada");
+        await chain.ExchangeAsync("s1", new[] { "documents:read" });
+        await Task.Delay(700);
+        Assert.False(chain.HasDelegation("s1"));
+        var before = _server.Requests.Count;
+        await chain.DelegatedTokenAsync("s1");
+        Assert.Equal(before + 1, _server.Requests.Count);
+        Assert.Equal("documents:read", _server.Last.Form()["scope"]);
+    }
+
+    [Fact]
+    public async Task ARevocationDuringTheConsentDropsTheNewGrant()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _server.On("/orgs/acme/api/v1/oauth/token", _ =>
+        {
+            started.TrySetResult();
+            go.Task.Wait(TimeSpan.FromSeconds(10));
+            return Reply.Json(new { access_token = "user-token", refresh_token = "user-refresh", expires_in = 3600 });
+        });
+        _server.On("/orgs/acme/api/v1/oauth/revoke", Reply.Empty(200));
+        var chain = new DelegationChain(_server.NewAgent(), new LumoAuth.Models.ConsentApplication("app-client", "https://app.example.com/cb", "app-secret"));
+        chain.ConsentUrl("s1");
+        var consent = Task.Run(() => chain.HandleConsentCallbackAsync("s1", "code"));
+        await started.Task;
+        await chain.RevokeAsync("s1");
+        go.SetResult();
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => consent);
+        Assert.Empty(chain.ActiveSessions);
+        Assert.Equal("/orgs/acme/api/v1/oauth/revoke", _server.Last.Path);
+        Assert.Equal("user-refresh", _server.Last.Form()["token"]);
+    }
 }

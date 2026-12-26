@@ -65,6 +65,15 @@ public sealed partial class LumoAgent : IConfidentialClient, IDisposable
         var clientId = LumoAuthOptions.FirstNonBlank(options.ClientId, LumoAuthOptions.Env(LumoAgentOptions.EnvClientId));
         string? clientSecret = null;
         string? apiKey = null;
+        // A credential that is given and empty is an error. A fallback to the environment or to a stored enrollment
+        // would run the agent as another identity.
+        foreach (var (value, name) in new[] { (options.ClientSecret, nameof(options.ClientSecret)), (options.PrivateKey, nameof(options.PrivateKey)), (options.ApiKey, nameof(options.ApiKey)) })
+        {
+            if (value is not null && string.IsNullOrWhiteSpace(value))
+            {
+                throw new LumoAuthConfigException($"{name} is set and empty. Give it a value, or leave it out (null)");
+            }
+        }
         var dpop = options.Dpop;
         if (enrollment is null)
         {
@@ -172,6 +181,7 @@ public sealed partial class LumoAgent : IConfidentialClient, IDisposable
             // An API-key agent has no token. Its key lives in the transport, which sends it to LumoAuth and returns it to no caller.
             TokenProvider = apiKey is null ? ct => GetAccessTokenAsync(ct)! : null,
             AgentApiKey = apiKey,
+            IgnoreEnvironmentApiKey = true,
             Timeout = options.Timeout,
             HttpClient = options.HttpClient,
             SkipCertValidation = options.SkipCertValidation,
@@ -185,7 +195,7 @@ public sealed partial class LumoAgent : IConfidentialClient, IDisposable
 
     /// <summary>An agent with explicit credentials.</summary>
     public LumoAgent(string clientId, string clientSecret, string? orgId = null, string? baseUrl = null)
-        : this(new LumoAgentOptions { ClientId = clientId, ClientSecret = clientSecret, OrgId = orgId, BaseUrl = baseUrl })
+        : this(new LumoAgentOptions { ClientId = clientId, ClientSecret = Internal.SafeValues.Required(clientSecret, nameof(clientSecret)), OrgId = orgId, BaseUrl = baseUrl })
     {
     }
 

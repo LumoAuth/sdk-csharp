@@ -101,6 +101,8 @@ public sealed record PushedAuthorization : IRawPayload<PushedAuthorization>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public PushedAuthorization WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 // ── CIBA (OpenID Connect Client-Initiated Backchannel Authentication) ─
@@ -213,6 +215,8 @@ public sealed record TokenIntrospection : IRawPayload<TokenIntrospection>
 
     /// <summary>When the token expires, if the server said.</summary>
     public DateTimeOffset? ExpiresAt => Exp is { } exp ? DateTimeOffset.FromUnixTimeSeconds(exp) : null;
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>Reads a JSON string or an array of strings as a list; anything else reads as an empty list.</summary>

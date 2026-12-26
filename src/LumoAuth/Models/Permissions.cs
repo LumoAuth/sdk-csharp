@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LumoAuth.Errors;
+using LumoAuth.Internal;
 
 namespace LumoAuth.Models;
 
@@ -11,6 +13,7 @@ namespace LumoAuth.Models;
 /// </code>
 /// </summary>
 /// <remarks>
+/// An ID that is given and empty is an error: the SDK throws before any request.
 /// Without <see cref="UserId"/> or <see cref="AgentId"/>, the check runs for the caller: the owner of
 /// the API key, or the subject of the access token. With one of them, the SDK sends
 /// <c>"subject": {"type": "user"|"agent", "id": …}</c>. Asking about a subject other than yourself
@@ -35,9 +38,13 @@ public sealed record CheckOptions
     /// <summary>Check for an agent instead of a user. The value is the agent id (<c>agt_…</c>).</summary>
     public string? AgentId { get; init; }
 
-    public static CheckOptions ForUser(string userId) => new() { UserId = userId };
+    /// <summary>A check for one user.</summary>
+    /// <exception cref="LumoAuthValidationException">The ID is null, empty or white space. The check does not run for the caller instead.</exception>
+    public static CheckOptions ForUser(string userId) => new() { UserId = SafeValues.Required(userId, nameof(userId)) };
 
-    public static CheckOptions ForAgent(string agentId) => new() { AgentId = agentId };
+    /// <summary>A check for one agent.</summary>
+    /// <exception cref="LumoAuthValidationException">The ID is null, empty or white space. The check does not run for the caller instead.</exception>
+    public static CheckOptions ForAgent(string agentId) => new() { AgentId = SafeValues.Required(agentId, nameof(agentId)) };
 
     public static CheckOptions WithContext(object context) => new() { Context = context };
 }

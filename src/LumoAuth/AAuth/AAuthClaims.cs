@@ -4,10 +4,26 @@ using LumoAuth.Models;
 
 namespace LumoAuth.AAuth;
 
+/// <summary>Settings of <see cref="AAuthClaims.VerifyProofOfPossession(IncomingRequest, ProofOfPossessionOptions)"/>.</summary>
+public sealed record ProofOfPossessionOptions
+{
+    /// <summary>The highest age of a signature. Default: 300 seconds. A signature may be 30 seconds ahead of this clock.</summary>
+    public TimeSpan MaxAge { get; init; } = TimeSpan.FromSeconds(300);
+
+    /// <summary>
+    /// Remembers the signatures that were accepted. Default: one cache in the memory of this process. An API that runs
+    /// as several instances needs a shared store, or a request can be used once at each of them.
+    /// </summary>
+    public Tokens.IDpopReplayCache? ReplayCache { get; init; }
+
+    /// <summary>The clock. Default: the system clock.</summary>
+    public TimeProvider? TimeProvider { get; init; }
+}
+
 /// <summary>
 /// The claims carried by a verified <c>auth+jwt</c>.
 /// <para>AAuth auth tokens are proof-of-possession tokens: after verifying the JWT, a resource MUST
-/// also call <see cref="VerifyProofOfPossession"/> on the incoming request, or a stolen token would
+/// also call <see cref="VerifyProofOfPossession(IncomingRequest)"/> on the incoming request, or a stolen token would
 /// be replayable.</para>
 /// </summary>
 public sealed record AAuthClaims
@@ -40,15 +56,39 @@ public sealed record AAuthClaims
     public JsonElement? Claim(string name)
         => Raw.ValueKind == JsonValueKind.Object && Raw.TryGetProperty(name, out var value) ? value : null;
 
+    private const long FutureSkewSeconds = 30;
+
+    /// <summary>The least number of random bytes in a nonce, as LumoAuth itself requires.</summary>
+    private const int MinNonceBytes = 12;
+
+    private const int MaxNonceCharacters = 512;
+
+    /// <summary>The signatures that this process accepted, for every token and every caller of the default overload.</summary>
+    private static readonly Tokens.InMemoryDpopReplayCache SeenInThisProcess = new();
+
     /// <summary>
     /// Checks that an incoming request was signed by the key the token is bound to (<c>cnf.jwk</c>):
     /// the second half of AAuth verification. <see cref="IncomingRequest.Body"/> must be the exact
     /// bytes received, since Content-Digest is computed over them.
+    /// <para>The signature must cover the method, the authority, the path, the query when there is one, and the
+    /// <c>Signature-Key</c>, <c>Content-Digest</c>, <c>Content-Type</c> and <c>Authorization</c> headers, as
+    /// <see cref="AAuthSigner"/> signs them. It must be at most 300 seconds old, and each signature is accepted once, so
+    /// call this method once per request.</para>
     /// </summary>
-    /// <exception cref="LumoAuthValidationException">the signature is missing, malformed, or does not verify</exception>
-    public void VerifyProofOfPossession(IncomingRequest request)
+    /// <exception cref="LumoAuthValidationException">the signature is missing, malformed, incomplete, too old, used before, or does not verify</exception>
+    public void VerifyProofOfPossession(IncomingRequest request) => VerifyProofOfPossession(request, new ProofOfPossessionOptions());
+
+    /// <summary><see cref="VerifyProofOfPossession(IncomingRequest)"/> with another age, clock or store of used signatures.</summary>
+    /// <exception cref="LumoAuthValidationException">the signature is missing, malformed, incomplete, too old, used before, or does not verify</exception>
+    /// <exception cref="LumoAuthConfigException"><see cref="ProofOfPossessionOptions.MaxAge"/> is not positive</exception>
+    public void VerifyProofOfPossession(IncomingRequest request, ProofOfPossessionOptions options)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.MaxAge <= TimeSpan.Zero)
+        {
+            throw new LumoAuthConfigException("MaxAge of a proof of possession must be positive");
+        }
         if (Confirmation?.Kty is null)
         {
             throw new LumoAuthValidationException("the token has no cnf.jwk claim to verify against");
@@ -62,23 +102,40 @@ public sealed record AAuthClaims
         var parsed = ParseSignatureInput(signatureInput);
         var signature = ParseSignatureHeader(signatureHeader);
 
+        var (_, path, query) = AAuthSigner.Components(request.Uri);
+        RequireCoverage(parsed.Components, query.Length > 0);
+        RequireNonce(parsed.Nonce);
+        var age = (options.TimeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds() - parsed.Created;
+        if (age > (long)options.MaxAge.TotalSeconds)
+        {
+            throw new LumoAuthValidationException("the request signature is too old");
+        }
+        if (age < -FutureSkewSeconds)
+        {
+            throw new LumoAuthValidationException("the request signature has a time in the future");
+        }
+
         // Content-Digest must match the body actually received, or an attacker could replay a
         // signature over different content.
         var digest = request.Header("Content-Digest");
-        if (!string.IsNullOrWhiteSpace(digest) && digest != AAuthSigner.ContentDigestSha256(request.Body ?? Array.Empty<byte>()))
+        if (string.IsNullOrWhiteSpace(digest))
+        {
+            throw new LumoAuthValidationException("the request has no Content-Digest header");
+        }
+        if (digest != AAuthSigner.ContentDigestSha256(request.Body ?? Array.Empty<byte>()))
         {
             throw new LumoAuthValidationException("Content-Digest does not match the request body");
         }
 
-        var (_, path, query) = AAuthSigner.Components(request.Uri);
+        var authority = request.Authority();
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["@method"] = request.Method.ToUpperInvariant(),
-            ["@authority"] = request.Authority(),
+            ["@authority"] = authority,
             ["@path"] = path,
             ["@query"] = query,
             ["signature-key"] = request.Header("Signature-Key") ?? "",
-            ["content-digest"] = digest ?? "",
+            ["content-digest"] = digest,
             ["content-type"] = request.Header("Content-Type") ?? "",
             ["authorization"] = request.Header("Authorization") ?? "",
         };
@@ -89,6 +146,57 @@ public sealed record AAuthClaims
         {
             throw new LumoAuthValidationException("proof-of-possession signature verification failed");
         }
+        // Recorded only after the signature verified, so nobody else can use up a nonce or fill the store.
+        bool isNew;
+        try
+        {
+            isNew = (options.ReplayCache ?? SeenInThisProcess).TryAdd(
+                $"aauth|{authority}|{Confirmation.Thumbprint()}|{parsed.Nonce}", options.MaxAge + TimeSpan.FromSeconds(2 * FutureSkewSeconds));
+        }
+        catch (Exception e)
+        {
+            throw new LumoAuthValidationException("the request signature could not be recorded, so it is not accepted", e);
+        }
+        if (!isNew)
+        {
+            throw new LumoAuthValidationException("the request signature was used before, or the store of used signatures is full");
+        }
+    }
+
+    /// <summary>The covered components must be the ones that the signer signs, each once, with <c>@query</c> exactly when there is a query.</summary>
+    private static void RequireCoverage(IReadOnlyList<string> components, bool hasQuery)
+    {
+        foreach (var name in AAuthSigner.CoveredComponents)
+        {
+            if (!components.Contains(name, StringComparer.Ordinal))
+            {
+                throw new LumoAuthValidationException($"the request signature does not cover {name}");
+            }
+        }
+        if (components.Contains("@query", StringComparer.Ordinal) != hasQuery)
+        {
+            throw new LumoAuthValidationException("the request signature must cover @query when the URL has a query, and only then");
+        }
+        if (components.Count != AAuthSigner.CoveredComponents.Count + (hasQuery ? 1 : 0))
+        {
+            throw new LumoAuthValidationException("the request signature covers a component twice, or one that is not supported");
+        }
+    }
+
+    private static void RequireNonce(string nonce)
+    {
+        try
+        {
+            if (nonce.Length <= MaxNonceCharacters && Internal.Base64Url.Decode(nonce).Length >= MinNonceBytes)
+            {
+                return;
+            }
+        }
+        catch (FormatException)
+        {
+            // Not base64url: the message below says what is expected.
+        }
+        throw new LumoAuthValidationException($"the nonce of the request signature must be base64url with at least {MinNonceBytes} bytes");
     }
 
     internal sealed record ParsedSignatureInput(IReadOnlyList<string> Components, long Created, string Nonce);
@@ -152,4 +260,6 @@ public sealed record AAuthClaims
         }
         return value[1..^1];
     }
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => Models.ModelHelpers.PrintWithoutJson(this, builder);
 }

@@ -164,4 +164,17 @@ public class JitTokenVerifierTests : IDisposable
         Assert.True(JitTokenVerifier.Covers(new[] { E(new { type = "files", identifier = "*" }) }, new object[] { new { type = "files", identifier = "b" } }));
         Assert.True(JitTokenVerifier.Covers(approved, Array.Empty<object>()));
     }
+
+    [Theory]
+    [InlineData("""{"type":"file","actions":"read"}""", """{"type":"file","actions":["read"]}""")]
+    [InlineData("""{"type":"file","actions":["read",7]}""", """{"type":"file","actions":["read"]}""")]
+    [InlineData("""{"type":"file","actions":["read"]}""", """{"type":"file","actions":"delete"}""")]
+    [InlineData("""{"type":"file","locations":{"a":1}}""", """{"type":"file"}""")]
+    [InlineData("""{"type":"file","identifier":["q4.pdf"]}""", """{"type":"file","identifier":"q5.pdf"}""")]
+    [InlineData("""{"actions":["read"]}""", """{"actions":["read"]}""")]
+    public void AMalformedEntryCoversNothing(string approved, string required)
+    {
+        static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
+        Assert.False(JitTokenVerifier.Covers(new[] { Parse(approved) }, new object[] { Parse(required) }));
+    }
 }

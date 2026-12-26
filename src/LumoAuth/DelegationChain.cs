@@ -18,7 +18,7 @@ namespace LumoAuth;
 ///     a sign-in: LumoAuth refuses an agent's client ID at the authorization endpoint.</item>
 ///   <item><b>Token exchange</b>: <see cref="ExchangeAsync"/> combines the user's token (subject)
 ///     with the agent's (actor) into a delegated token carrying an <c>act</c> claim.</item>
-///   <item><b>Delegated requests</b>: <see cref="RequestAsync{T}"/> calls APIs as "agent acting for user".</item>
+///   <item><b>Delegated requests</b>: <see cref="RequestAsync{T}(string, string, string, object?, CancellationToken)"/> calls APIs as "agent acting for user".</item>
 ///   <item><b>Nested delegation</b>: <see cref="DelegateToSubAgentAsync"/> adds a link to the chain.</item>
 ///   <item><b>Revocation</b>: <see cref="RevokeAsync"/> ends the person's grant as the application.</item>
 /// </list>
@@ -33,6 +33,18 @@ namespace LumoAuth;
 /// </summary>
 public sealed class DelegationChain
 {
+    /// <summary>
+    /// A session's delegated token and the scopes that it was asked with, so that its renewal asks for the same ones.
+    /// It is stored only while the session still holds the person's tokens that it was made from: after a revocation or
+    /// a new user token, an exchange that was under way adds nothing.
+    /// </summary>
+    private sealed record DelegatedToken(string AccessToken, IReadOnlyList<string>? Scopes, DateTimeOffset? RenewAt)
+    {
+        public bool Current => RenewAt is not { } at || DateTimeOffset.UtcNow < at;
+
+        public override string ToString() => $"DelegatedToken {{ AccessToken = present, RenewAt = {RenewAt} }}";
+    }
+
     private sealed record UserTokens(string AccessToken, string? RefreshToken, DateTimeOffset? ExpiresAt, IReadOnlyList<string> Scopes)
     {
         public static UserTokens Of(TokenResponse token)
@@ -59,7 +71,13 @@ public sealed class DelegationChain
     private readonly LumoAuthClient _client;
     private readonly DelegationResource _resource;
     private readonly ConcurrentDictionary<string, UserTokens> _userTokens = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, string> _delegatedTokens = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DelegatedToken> _delegatedTokens = new(StringComparer.Ordinal);
+
+    /// <summary>Held for each change of a session's tokens, so that a check and the write after it are one step.</summary>
+    private readonly object _sessions = new();
+
+    /// <summary>The consent of a session that is being redeemed now. A revocation removes it, and the answer is then dropped.</summary>
+    private readonly ConcurrentDictionary<string, object> _redemptions = new(StringComparer.Ordinal);
 
     /// <summary>
     /// A chain over an authenticated agent, for tokens of the person that you register with <see cref="SetUserToken"/>.
@@ -97,6 +115,7 @@ public sealed class DelegationChain
             OrgId = agent.OrgId,
             CustomDomain = agent.CustomDomain,
             CredentialOptional = true,
+            IgnoreEnvironmentApiKey = true,
             HttpClient = (agent as LumoAgent)?.Client.Transport.HttpClient,
         });
         _resource = _client.Delegation;
@@ -169,14 +188,42 @@ public sealed class DelegationChain
         {
             throw new LumoAuthValidationException("the state of the consent callback does not match the consent URL");
         }
-        _pendingConsents.TryRemove(sessionId, out _);
-        var token = await _resource.ExchangeCodeAsync(new CodeExchangeRequest(authorizationCode, app.RedirectUri, app.ClientId)
+        // The consent counts once. Of two callbacks at the same time, the second one finds nothing.
+        if (!_pendingConsents.TryRemove(new KeyValuePair<string, PendingConsent>(sessionId, pending)))
         {
-            ClientSecret = app.ClientSecret,
-            CodeVerifier = pending.Verifier,
-        }, cancellationToken).ConfigureAwait(false);
-        _userTokens[sessionId] = UserTokens.Of(token);
-        _delegatedTokens.TryRemove(sessionId, out _);
+            throw new LumoAuthValidationException($"the consent of session \"{sessionId}\" was used already - call ConsentUrl again");
+        }
+        var redemption = new object();
+        _redemptions[sessionId] = redemption;
+        TokenResponse token;
+        try
+        {
+            token = await _resource.ExchangeCodeAsync(new CodeExchangeRequest(authorizationCode, app.RedirectUri, app.ClientId)
+            {
+                ClientSecret = app.ClientSecret,
+                CodeVerifier = pending.Verifier,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            _redemptions.TryRemove(new KeyValuePair<string, object>(sessionId, redemption));
+            throw;
+        }
+        lock (_sessions)
+        {
+            if (_redemptions.TryRemove(new KeyValuePair<string, object>(sessionId, redemption)))
+            {
+                _userTokens[sessionId] = UserTokens.Of(token);
+                _delegatedTokens.TryRemove(sessionId, out _);
+                return;
+            }
+        }
+        // The session was revoked, or it got another user token, while the code was redeemed. The new grant must not stay.
+        if (!string.IsNullOrEmpty(token.RefreshToken))
+        {
+            await _resource.RevokeAsync(RevokeRequest.ForRefreshToken(token.RefreshToken, app.ClientId, app.ClientSecret), cancellationToken).ConfigureAwait(false);
+        }
+        throw new LumoAuthValidationException($"session \"{sessionId}\" was revoked or got another user token while its consent was redeemed, so the new tokens were dropped");
     }
 
     /// <summary>
@@ -190,8 +237,12 @@ public sealed class DelegationChain
         {
             throw new LumoAuthValidationException("an access token is required");
         }
-        _userTokens[sessionId] = new UserTokens(accessToken, null, null, Array.Empty<string>());
-        _delegatedTokens.TryRemove(sessionId, out _);
+        lock (_sessions)
+        {
+            _redemptions.TryRemove(sessionId, out _);
+            _userTokens[sessionId] = new UserTokens(accessToken, null, null, Array.Empty<string>());
+            _delegatedTokens.TryRemove(sessionId, out _);
+        }
     }
 
     // ── Step 2: token exchange ────────────────────────────────────────
@@ -202,19 +253,30 @@ public sealed class DelegationChain
     /// </summary>
     public async Task<string> ExchangeAsync(string sessionId, IEnumerable<string>? scopes = null, CancellationToken cancellationToken = default)
     {
-        var user = await EnsureUserTokenAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        var agentToken = await _agent.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
-        TokenResponse response;
-        try
+        var wanted = scopes?.ToArray();
+        while (true)
         {
-            response = await _resource.ExchangeAsync(user.AccessToken, agentToken, scopes, cancellationToken).ConfigureAwait(false);
+            // Throws when the session has no user token, also when it was revoked during the exchange below.
+            var user = await EnsureUserTokenAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            var agentToken = await _agent.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+            TokenResponse response;
+            try
+            {
+                response = await _resource.ExchangeAsync(user.AccessToken, agentToken, wanted, cancellationToken).ConfigureAwait(false);
+            }
+            catch (LumoAuthApiException e)
+            {
+                throw Annotate(e, "token exchange failed");
+            }
+            lock (_sessions)
+            {
+                if (_userTokens.TryGetValue(sessionId, out var held) && ReferenceEquals(held, user))
+                {
+                    _delegatedTokens[sessionId] = new DelegatedToken(response.AccessToken, wanted, RenewAt(response.ExpiresIn));
+                    return response.AccessToken;
+                }
+            }
         }
-        catch (LumoAuthApiException e)
-        {
-            throw Annotate(e, "token exchange failed");
-        }
-        _delegatedTokens[sessionId] = response.AccessToken;
-        return response.AccessToken;
     }
 
     /// <summary>
@@ -238,33 +300,62 @@ public sealed class DelegationChain
         }
     }
 
-    /// <summary>The cached delegated token for a session, performing the exchange if there isn't one yet.</summary>
+    /// <summary>
+    /// The cached delegated token for a session, performing the exchange if there isn't one yet or if the one there is
+    /// about to expire. A renewal asks for the scopes of the token that it replaces.
+    /// </summary>
     public async Task<string> DelegatedTokenAsync(string sessionId, CancellationToken cancellationToken = default)
     {
-        return _delegatedTokens.TryGetValue(sessionId, out var token) ? token : await ExchangeAsync(sessionId, null, cancellationToken).ConfigureAwait(false);
+        return _delegatedTokens.TryGetValue(sessionId, out var token) && token.Current
+            ? token.AccessToken
+            : await ExchangeAsync(sessionId, token?.Scopes, cancellationToken).ConfigureAwait(false);
     }
 
     // ── Step 3: delegated requests ────────────────────────────────────
 
-    /// <summary>Makes a request with a session's delegated token and decodes the JSON response.</summary>
-    public async Task<T?> RequestAsync<T>(string sessionId, string method, string path, object? body = null, CancellationToken cancellationToken = default) where T : class
+    /// <summary>
+    /// Makes a request to LumoAuth with a session's delegated token and decodes the JSON response. A URL with another
+    /// origin throws <see cref="LumoAuthValidationException"/>, and nothing is sent: for another API, use the overload that
+    /// takes the allowed origins.
+    /// </summary>
+    public Task<T?> RequestAsync<T>(string sessionId, string method, string path, object? body = null, CancellationToken cancellationToken = default) where T : class
+        => RequestAsync<T>(sessionId, method, path, body, Array.Empty<string>(), cancellationToken);
+
+    /// <summary>
+    /// <see cref="RequestAsync{T}(string, string, string, object?, CancellationToken)"/> for an API outside LumoAuth. The
+    /// token goes to LumoAuth and to <paramref name="allowedOrigins"/>, such as <c>https://api.example.com</c>. An entry is
+    /// an exact origin without a path: <c>https</c>, or <c>http</c> on this machine. Write the list in your code, and never
+    /// build it from the URL of the call.
+    /// </summary>
+    public async Task<T?> RequestAsync<T>(string sessionId, string method, string url, object? body, IReadOnlyCollection<string> allowedOrigins, CancellationToken cancellationToken = default) where T : class
     {
+        SafeValues.RequireTokenDestination(url, _client.Transport.BaseUrl, allowedOrigins);
         var token = await DelegatedTokenAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return await _client.Transport.SendAsync<T>(method, path, RequestWith(body, token), cancellationToken).ConfigureAwait(false);
+        return await _client.Transport.SendAsync<T>(method, url, RequestWith(body, token), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary><see cref="RequestAsync{T}"/> returning the decoded JSON element.</summary>
-    public async Task<JsonElement?> RequestJsonAsync(string sessionId, string method, string path, object? body = null, CancellationToken cancellationToken = default)
+    /// <summary><see cref="RequestAsync{T}(string, string, string, object?, CancellationToken)"/> returning the decoded JSON element.</summary>
+    public Task<JsonElement?> RequestJsonAsync(string sessionId, string method, string path, object? body = null, CancellationToken cancellationToken = default)
+        => RequestJsonAsync(sessionId, method, path, body, Array.Empty<string>(), cancellationToken);
+
+    /// <summary><see cref="RequestAsync{T}(string, string, string, object?, IReadOnlyCollection{string}, CancellationToken)"/> returning the decoded JSON element.</summary>
+    public async Task<JsonElement?> RequestJsonAsync(string sessionId, string method, string url, object? body, IReadOnlyCollection<string> allowedOrigins, CancellationToken cancellationToken = default)
     {
+        SafeValues.RequireTokenDestination(url, _client.Transport.BaseUrl, allowedOrigins);
         var token = await DelegatedTokenAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return await _client.Transport.SendElementAsync(method, path, RequestWith(body, token), cancellationToken).ConfigureAwait(false);
+        return await _client.Transport.SendElementAsync(method, url, RequestWith(body, token), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary><see cref="RequestAsync{T}"/> without response handling. The caller disposes the response.</summary>
-    public async Task<HttpResponseMessage> RequestRawAsync(string sessionId, string method, string path, object? body = null, CancellationToken cancellationToken = default)
+    /// <summary><see cref="RequestAsync{T}(string, string, string, object?, CancellationToken)"/> without response handling. The caller disposes the response.</summary>
+    public Task<HttpResponseMessage> RequestRawAsync(string sessionId, string method, string path, object? body = null, CancellationToken cancellationToken = default)
+        => RequestRawAsync(sessionId, method, path, body, Array.Empty<string>(), cancellationToken);
+
+    /// <summary><see cref="RequestAsync{T}(string, string, string, object?, IReadOnlyCollection{string}, CancellationToken)"/> without response handling. The caller disposes the response.</summary>
+    public async Task<HttpResponseMessage> RequestRawAsync(string sessionId, string method, string url, object? body, IReadOnlyCollection<string> allowedOrigins, CancellationToken cancellationToken = default)
     {
+        SafeValues.RequireTokenDestination(url, _client.Transport.BaseUrl, allowedOrigins);
         var token = await DelegatedTokenAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        return await _client.Transport.SendRawAsync(method, path, RequestWith(body, token), cancellationToken).ConfigureAwait(false);
+        return await _client.Transport.SendRawAsync(method, url, RequestWith(body, token), cancellationToken).ConfigureAwait(false);
     }
 
     // ── Step 4: nested delegation ─────────────────────────────────────
@@ -329,8 +420,8 @@ public sealed class DelegationChain
     /// <summary>The session IDs holding user tokens.</summary>
     public IReadOnlyList<string> ActiveSessions => _userTokens.Keys.ToArray();
 
-    /// <summary>Whether a delegated token is cached for a session.</summary>
-    public bool HasDelegation(string sessionId) => _delegatedTokens.ContainsKey(sessionId);
+    /// <summary>Whether a delegated token is cached for a session and has not expired.</summary>
+    public bool HasDelegation(string sessionId) => _delegatedTokens.TryGetValue(sessionId, out var token) && token.Current;
 
     // ── Step 5: revocation ────────────────────────────────────────────
 
@@ -344,9 +435,14 @@ public sealed class DelegationChain
     /// </summary>
     public async Task RevokeAsync(string sessionId, CancellationToken cancellationToken = default)
     {
-        _userTokens.TryRemove(sessionId, out var user);
-        _delegatedTokens.TryRemove(sessionId, out _);
-        _pendingConsents.TryRemove(sessionId, out _);
+        UserTokens? user;
+        lock (_sessions)
+        {
+            _redemptions.TryRemove(sessionId, out _);
+            _userTokens.TryRemove(sessionId, out user);
+            _delegatedTokens.TryRemove(sessionId, out _);
+            _pendingConsents.TryRemove(sessionId, out _);
+        }
         if (_application is null || user is null || string.IsNullOrEmpty(user.RefreshToken))
         {
             return;
@@ -402,14 +498,29 @@ public sealed class DelegationChain
         {
             refreshed = refreshed with { RefreshToken = user.RefreshToken };
         }
-        _userTokens[sessionId] = refreshed;
-        _delegatedTokens.TryRemove(sessionId, out _); // the derived token is stale now
-        return refreshed;
+        lock (_sessions)
+        {
+            if (_userTokens.TryUpdate(sessionId, refreshed, user))
+            {
+                // The derived token is stale now. Its scopes stay, for the exchange that replaces it.
+                if (_delegatedTokens.TryGetValue(sessionId, out var derived))
+                {
+                    _delegatedTokens[sessionId] = derived with { RenewAt = DateTimeOffset.MinValue };
+                }
+                return refreshed;
+            }
+        }
+        // Another call renewed the token first, or the session changed or was revoked: read what it holds now.
+        return await EnsureUserTokenAsync(sessionId, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>A minute before the token expires, or at half of a short lifetime; null when LumoAuth names no lifetime.</summary>
+    private static DateTimeOffset? RenewAt(int expiresIn)
+        => expiresIn <= 0 ? null : DateTimeOffset.UtcNow + TimeSpan.FromSeconds(expiresIn > 120 ? expiresIn - 60 : expiresIn / 2.0);
 
     private static ApiRequest RequestWith(object? body, string bearer)
     {
-        // The delegated token is for the API that the caller names. Nothing else of the client goes there.
+        // The delegated token is for the API that the caller names, and RequireTokenDestination checked it. Nothing else of the client goes there.
         var request = body is null ? ApiRequest.Empty() : ApiRequest.Json(body);
         return request.Header("Authorization", "Bearer " + bearer).ForOtherServers();
     }

@@ -2,8 +2,8 @@ namespace LumoAuth;
 
 /// <summary>
 /// Supplies the bearer token for a request. It is called once per request, so an implementation
-/// can refresh transparently; returning null or an empty string means "no bearer token", and the
-/// client falls back to its API key.
+/// can refresh transparently; returning null means "no bearer token", and the client falls back
+/// to its API key. An empty string is an error, and so is a value with a line break or a character outside ASCII.
 /// <code>
 /// var lumo = new LumoAuthClient(new LumoAuthOptions
 /// {

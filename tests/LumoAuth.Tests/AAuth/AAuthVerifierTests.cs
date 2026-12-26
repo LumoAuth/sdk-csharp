@@ -87,9 +87,110 @@ public class AAuthVerifierTests
         Assert.Throws<LumoAuthValidationException>(() => claims.VerifyProofOfPossession(new IncomingRequest("PUT", new Uri(url), headers, body)));
         // No signature at all.
         Assert.Throws<LumoAuthValidationException>(() => claims.VerifyProofOfPossession(new IncomingRequest("POST", new Uri(url), new Dictionary<string, string>(), body)));
-        // Host header wins over the URI authority.
-        var withHost = new Dictionary<string, string>(headers) { ["Host"] = "API.EXAMPLE.COM" };
+        // Host header wins over the URI authority. Each signature counts once, so this request has its own.
+        var withHost = AAuthSigner.SignRequest(agentKey, "POST", url, new SignOptions { Body = body, Authorization = "Bearer t" });
+        withHost["Authorization"] = "Bearer t";
+        withHost["Host"] = "API.EXAMPLE.COM";
         claims.VerifyProofOfPossession(new IncomingRequest("POST", new Uri("http://localhost:5000/v1/items?x=1"), withHost, body));
+    }
+
+    private const string Url1 = "https://api.example.com/v1/items?x=1";
+
+    private IncomingRequest Signed(string url = Url1, long created = 0, string? nonce = null)
+    {
+        using var key = AAuthPrivateKey.FromPem(_agentKey.PrivateKeyPem);
+        return new IncomingRequest("GET", new Uri(url), AAuthSigner.SignRequest(key, "GET", url, new SignOptions { Created = created, Nonce = nonce }), Array.Empty<byte>());
+    }
+
+    private async Task<AAuthClaims> Verified() => await AAuthVerifier.VerifyAuthTokenAsync(Token(), Options());
+
+    private static void Refused(string fragment, Action call) => Assert.Contains(fragment, Assert.Throws<LumoAuthValidationException>(call).Message);
+
+    [Fact]
+    public async Task ASignatureIsAcceptedOnceAndOnlyWhileItIsFresh()
+    {
+        var claims = await Verified();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var once = Signed();
+        claims.VerifyProofOfPossession(once);
+        Refused("used before", () => claims.VerifyProofOfPossession(once));
+        claims.VerifyProofOfPossession(Signed(created: now - 290));
+        Refused("too old", () => claims.VerifyProofOfPossession(Signed(created: now - 310)));
+        claims.VerifyProofOfPossession(Signed(created: now + 25));
+        Refused("future", () => claims.VerifyProofOfPossession(Signed(created: now + 45)));
+        Refused("too old", () => claims.VerifyProofOfPossession(Signed(created: now - 20), new ProofOfPossessionOptions { MaxAge = TimeSpan.FromSeconds(10) }));
+        Refused("nonce", () => claims.VerifyProofOfPossession(Signed(nonce: "short")));
+        // A full store refuses. It does not forget a signature to make room.
+        var full = new ProofOfPossessionOptions { ReplayCache = new LumoAuth.Tokens.InMemoryDpopReplayCache(1) };
+        claims.VerifyProofOfPossession(Signed(), full);
+        Refused("full", () => claims.VerifyProofOfPossession(Signed(), full));
+    }
+
+    [Fact]
+    public async Task OfManyEqualRequestsAtOnceOneIsAccepted()
+    {
+        var claims = await Verified();
+        for (var round = 0; round < 50; round++)
+        {
+            var request = Signed();
+            var accepted = 0;
+            Parallel.For(0, 8, _ =>
+            {
+                try
+                {
+                    claims.VerifyProofOfPossession(request);
+                    Interlocked.Increment(ref accepted);
+                }
+                catch (LumoAuthValidationException)
+                {
+                    // The other seven.
+                }
+            });
+            Assert.Equal(1, accepted);
+        }
+    }
+
+    [Theory]
+    [InlineData("@method")]
+    [InlineData("@authority")]
+    [InlineData("@path")]
+    [InlineData("@query")]
+    [InlineData("content-digest")]
+    [InlineData("authorization")]
+    public async Task ASignatureMustCoverThePartsThatTheSignerSigns(string missing)
+    {
+        var claims = await Verified();
+        var request = Signed();
+        var headers = new Dictionary<string, string>(request.Headers, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains($"\"{missing}\"", headers["Signature-Input"]);
+        headers["Signature-Input"] = headers["Signature-Input"].Replace($"\"{missing}\"", "", StringComparison.Ordinal).Replace("  ", " ", StringComparison.Ordinal).Replace("( ", "(", StringComparison.Ordinal).Replace(" )", ")", StringComparison.Ordinal);
+        Refused("cover", () => claims.VerifyProofOfPossession(new IncomingRequest("GET", new Uri(Url1), headers, Array.Empty<byte>())));
+        // The same parts twice, or a query in the URL that is not signed.
+        headers["Signature-Input"] = request.Headers["Signature-Input"].Replace("\"@method\"", "\"@method\" \"@method\"", StringComparison.Ordinal);
+        Refused("twice", () => claims.VerifyProofOfPossession(new IncomingRequest("GET", new Uri(Url1), headers, Array.Empty<byte>())));
+        var plain = Signed("https://api.example.com/v1/items");
+        Refused("query", () => claims.VerifyProofOfPossession(new IncomingRequest("GET", new Uri("https://api.example.com/v1/items?admin=1"), plain.Headers, Array.Empty<byte>())));
+    }
+
+    [Fact]
+    public async Task AKeyCacheFindsARotatedKeyAndLimitsHowLongItTrustsOldKeys()
+    {
+        var time = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var next = AAuthKeys.GenerateKeypair("issuer-2");
+        var served = new List<Jwk> { _issuerKey.Jwk };
+        var up = true;
+        _server.On("/orgs/acme/api/v1/aauth/jwks.json", _ => up ? Reply.Json(new { keys = served.ToArray() }) : Reply.Json(503, new { error = "down" }));
+        var cache = new JwksCache(_issuer, null, _server.Client, time);
+        await AAuthVerifier.VerifyAuthTokenAsync(Token(), await cache.VerifyOptionsAsync(Resource));
+        served.Add(next.Jwk);
+        time.Advance(TimeSpan.FromSeconds(31));
+        await AAuthVerifier.VerifyAuthTokenAsync(Token(headerOverrides: new() { ["kid"] = "issuer-2" }, signerPem: next.PrivateKeyPem), await cache.VerifyOptionsAsync(Resource));
+        Assert.Equal(2, _server.Requests.Count);
+        up = false;
+        time.Advance(TimeSpan.FromMinutes(59));
+        Assert.Equal(2, (await cache.GetAsync()).Keys.Count);
+        time.Advance(TimeSpan.FromMinutes(2));
+        await Assert.ThrowsAnyAsync<LumoAuthException>(() => cache.GetAsync());
     }
 
     [Fact]

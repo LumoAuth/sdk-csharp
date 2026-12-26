@@ -322,6 +322,10 @@ public static class Routes
             {
                 throw new LumoAuthConfigException($"Missing route parameter \"{name}\" for path {template}");
             }
+            if (value is "." or "..")
+            {
+                throw new LumoAuthValidationException($"The path parameter \"{name}\" must not be \".\" or \"..\"");
+            }
             output.Append(template, i, open - i).Append(PathEncode(value));
             i = close + 1;
         }

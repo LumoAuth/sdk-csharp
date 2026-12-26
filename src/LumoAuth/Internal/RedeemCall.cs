@@ -19,7 +19,7 @@ internal static class RedeemCall
     /// <exception cref="LumoAuthNetworkException">LumoAuth could not be reached.</exception>
     public static async Task<JsonElement> SendAsync(HttpTransport http, Routes.Route route, ApiRequest request, CancellationToken cancellationToken)
     {
-        using var response = await http.SendRawAsync(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
+        using var response = await http.SendBufferedAsync(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
         var bytes = await HttpTransport.ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
         var status = (int)response.StatusCode;
         if (status is < 200 or >= 300)
@@ -31,7 +31,7 @@ internal static class RedeemCall
         {
             try
             {
-                parsed = Json.Parse(bytes, route.Path);
+                parsed = Json.Parse(bytes, "the redemption");
             }
             catch (LumoAuthException e)
             {

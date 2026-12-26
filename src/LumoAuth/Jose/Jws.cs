@@ -34,6 +34,13 @@ public static class Jws
 
         /// <summary>The header's <c>typ</c>, or null.</summary>
         public string? Type => Json.GetString(Header, "typ");
+
+        // The claims of a token do not belong in a log line.
+        private bool PrintMembers(StringBuilder builder)
+        {
+            builder.Append("Algorithm = ").Append(Algorithm).Append(", KeyId = ").Append(KeyId).Append(", Type = ").Append(Type);
+            return true;
+        }
     }
 
     /// <summary>Splits a compact JWS. A token that is not three base64url parts with JSON object header and payload is refused.</summary>
@@ -94,11 +101,7 @@ public static class Jws
         }
         try
         {
-            if (key.Kty == "RSA" && key.N is { } n && Base64Url.Decode(n).Length < 256)
-            {
-                // RSA keys shorter than 2048 bits are refused.
-                return false;
-            }
+            // FromJwk refuses an RSA key outside 2048 to 8192 bits, before any signature is checked.
             using var publicKey = AAuthPublicKey.FromJwk(key);
             return publicKey.VerifyJws(alg, parts.SigningInput, parts.Signature);
         }

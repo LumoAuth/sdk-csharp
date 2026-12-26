@@ -1074,7 +1074,8 @@ public sealed partial class AuthResource
     {
         ArgumentNullException.ThrowIfNull(metadata);
         var request = ApiRequest.Json(metadata.ToBody());
-        if (!string.IsNullOrWhiteSpace(initialAccessToken))
+        SafeValues.RefuseBlank(initialAccessToken, nameof(initialAccessToken));
+        if (initialAccessToken is not null)
         {
             request.Header("Authorization", "Bearer " + initialAccessToken);
         }
@@ -1102,8 +1103,9 @@ public sealed partial class AuthResource
     /// <summary>The OIDC UserInfo claims for an access token, or for the client's own credential when null.</summary>
     public async Task<UserInfo> UserInfoAsync(string? accessToken = null, CancellationToken cancellationToken = default)
     {
+        SafeValues.RefuseBlank(accessToken, nameof(accessToken));
         var request = ApiRequest.Empty();
-        if (!string.IsNullOrWhiteSpace(accessToken))
+        if (accessToken is not null)
         {
             request.Header("Authorization", "Bearer " + accessToken);
         }

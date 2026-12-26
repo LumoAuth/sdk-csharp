@@ -47,6 +47,68 @@ public sealed class RequestAddressVectorTests
         return (wire, lumo, agent);
     }
 
+    /// <summary>The <c>token_destination</c> cases: a token that the SDK holds, sent to an address of the caller.</summary>
+    [SkippableFact]
+    public async Task ATokenOfTheSdkGoesToLumoAuthAndTheListedOriginsOnly()
+    {
+        Skip.IfNot(ContractFiles.Dir() is not null, "sdk-contract not found");
+        var vector = Vector();
+        var baseUrl = vector.GetProperty("base_url").GetString()!;
+        string[] Texts(string name)
+        {
+            var values = vector.GetProperty("token_destination").GetProperty(name).EnumerateArray().Select(e => e.GetString()!).ToArray();
+            Assert.NotEmpty(values);
+            return values;
+        }
+        var listed = Texts("allowed_origins");
+        var (wire, _, agent) = Clients(baseUrl);
+        await using var jit = new JitContext(agent);
+        var chain = new DelegationChain(agent);
+        chain.SetUserToken("s1", "user-token");
+        var calls = new Func<string, string[], Task>[]
+        {
+            async (url, origins) => { using var _ = await jit.CallWithEscalationAsync("GET", url, options: new JitContext.RequestOptions { AllowedOrigins = origins }); },
+            async (url, origins) => { using var _ = await chain.RequestRawAsync("s1", "GET", url, null, origins); },
+            (url, origins) => chain.RequestJsonAsync("s1", "GET", url, null, origins),
+            (url, origins) => chain.RequestAsync<Dictionary<string, JsonElement>>("s1", "GET", url, null, origins),
+        };
+        foreach (var call in calls)
+        {
+            async Task Refused(string url, params string[] origins)
+            {
+                wire.Requests.Clear();
+                await Assert.ThrowsAsync<LumoAuthValidationException>(() => call(url, origins));
+                Assert.Empty(wire.Requests);
+            }
+            foreach (var url in Texts("refused"))
+            {
+                await Refused(url, listed);
+            }
+            foreach (var origin in Texts("origins_not_valid"))
+            {
+                await Refused(baseUrl + "/x", origin);
+            }
+            foreach (var url in Texts("sent"))
+            {
+                if (!url.StartsWith(baseUrl + "/", StringComparison.Ordinal))
+                {
+                    await Refused(url);
+                }
+                wire.Requests.Clear();
+                await call(url, listed);
+                Assert.Equal(new Uri(url), wire.Requests[^1].Url);
+                Assert.Equal("Bearer agent-token", wire.Requests[^1].Headers["Authorization"]);
+            }
+            await call(baseUrl + "/x", Array.Empty<string>());
+        }
+        // The overloads without a list send to LumoAuth only.
+        wire.Requests.Clear();
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => chain.RequestRawAsync("s1", "GET", listed[0] + "/x"));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => chain.RequestJsonAsync("s1", "GET", listed[0] + "/x"));
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => chain.RequestAsync<object>("s1", "GET", listed[0] + "/x"));
+        Assert.Empty(wire.Requests);
+    }
+
     [SkippableFact]
     public async Task TheCredentialGoesOnlyToTheOriginOfTheBaseUrl()
     {

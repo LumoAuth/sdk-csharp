@@ -114,6 +114,123 @@ public class AccessTokenVerifierTests : IDisposable
         Assert.Equal(2, _server.Requests.Count(r => r.Path.EndsWith("/jwks.json", StringComparison.Ordinal)));
     }
 
+    private int KeyFetches => _server.Requests.Count(r => r.Path.EndsWith("/jwks.json", StringComparison.Ordinal));
+
+    private const string JwksPath = "/orgs/acme/api/v1/.well-known/jwks.json";
+
+    [Fact]
+    public async Task OldKeysAreUsedForOneHourAfterTheLastFetchThatSucceeded()
+    {
+        var verifier = Verifier();
+        await verifier.VerifyAsync(_issuer.Sign(Claims()));
+        _time.Advance(TimeSpan.FromMinutes(9));
+        await verifier.VerifyAsync(_issuer.Sign(Claims()));
+        Assert.Equal(1, KeyFetches);
+        _server.On(JwksPath, Reply.Json(503, new { error = "down" }));
+        // Every ten minutes at the latest the keys are fetched again; a failure keeps the old ones and is not repeated at once.
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await verifier.VerifyAsync(_issuer.Sign(Claims()));
+        Assert.Equal(2, KeyFetches);
+        await verifier.VerifyAsync(_issuer.Sign(Claims()));
+        Assert.Equal(2, KeyFetches);
+        _time.Advance(TimeSpan.FromMinutes(48));
+        await verifier.VerifyAsync(_issuer.Sign(Claims()));
+        _time.Advance(TimeSpan.FromMinutes(2));
+        for (var call = 0; call < 3; call++)
+        {
+            // A failed fetch does not give the old keys more time.
+            await Refused(_issuer.Sign(Claims()), LumoAuthTokenException.Reasons.KeysUnavailable, verifier: verifier);
+            _time.Advance(TimeSpan.FromSeconds(20));
+        }
+    }
+
+    [Fact]
+    public async Task AFailedFirstFetchIsRememberedFor30Seconds()
+    {
+        _server.On(JwksPath, Reply.Json(503, new { error = "down" }));
+        var verifier = Verifier();
+        await Refused(_issuer.Sign(Claims()), LumoAuthTokenException.Reasons.KeysUnavailable, verifier: verifier);
+        var after = _server.Requests.Count;
+        await Refused(_issuer.Sign(Claims()), LumoAuthTokenException.Reasons.KeysUnavailable, verifier: verifier);
+        Assert.Equal(after, _server.Requests.Count);
+        _server.On(JwksPath, _ => Reply.Json(new { keys = _issuer.Keys.Select(k => k.PublicJwk).ToArray() }));
+        _time.Advance(TimeSpan.FromSeconds(31));
+        await verifier.VerifyAsync(_issuer.Sign(Claims()));
+    }
+
+    [Fact]
+    public async Task CallersAtTheSameTimeShareOneFetch()
+    {
+        var token = _issuer.Sign(Claims());
+        var verifier = Verifier();
+        await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(() => verifier.VerifyAsync(token))));
+        Assert.Equal(1, KeyFetches);
+    }
+
+    [Theory]
+    [InlineData(1024, false)]
+    [InlineData(2040, false)]
+    [InlineData(2048, true)]
+    [InlineData(8192, true)]
+    [InlineData(8200, false)]
+    public async Task AnRsaKeyOutsideTheLimitsIsRefusedBeforeItIsUsed(int bits, bool usable)
+    {
+        // The modulus only has to have the size: the key is refused before a signature is checked.
+        var modulus = new byte[bits / 8];
+        Array.Fill(modulus, (byte)0xC5);
+        var jwk = new LumoAuth.AAuth.Jwk { Kty = "RSA", N = LumoAuth.Internal.Base64Url.Encode(modulus), E = "AQAB", Kid = "sized" };
+        if (usable)
+        {
+            using var key = LumoAuth.AAuth.AAuthPublicKey.FromJwk(jwk);
+            return;
+        }
+        Assert.Contains("2048", Assert.Throws<LumoAuthValidationException>(() => LumoAuth.AAuth.AAuthPublicKey.FromJwk(jwk)).Message);
+        _server.On(JwksPath, Reply.Json(new { keys = new object[] { jwk } }));
+        await Refused(_issuer.Sign(Claims(), header: new Dictionary<string, object?> { ["kid"] = "sized" }), LumoAuthTokenException.Reasons.BadSignature);
+    }
+
+    [Fact]
+    public async Task ATokenThatIsBoundInAnUnknownWayIsRefused()
+    {
+        foreach (var cnf in new object[]
+        {
+            new Dictionary<string, object?> { ["x5t#S256"] = "bwcK0esc3ACC3DB2Y5_lESsXE8o9ltc05O89jdN-dg2" },
+            new Dictionary<string, object?> { ["jkt"] = "" },
+            new Dictionary<string, object?> { ["jkt"] = 7 },
+            new Dictionary<string, object?>(),
+            "text",
+        })
+        {
+            await Refused(_issuer.Sign(Claims(c => c["cnf"] = cnf)), LumoAuthTokenException.Reasons.DpopNotBound);
+        }
+    }
+
+    [Fact]
+    public void TheReplayCacheAcceptsAKeyOnceAndKeepsItsLimit()
+    {
+        var cache = new InMemoryDpopReplayCache(20_000);
+        for (var round = 0; round < 2_000; round++)
+        {
+            var accepted = 0;
+            Parallel.For(0, 8, _ =>
+            {
+                if (cache.TryAdd("k" + round, TimeSpan.FromMinutes(5)))
+                {
+                    Interlocked.Increment(ref accepted);
+                }
+            });
+            Assert.Equal(1, accepted);
+        }
+        var small = new InMemoryDpopReplayCache(2, _time);
+        Assert.True(small.TryAdd("a", TimeSpan.FromSeconds(10)));
+        Assert.True(small.TryAdd("b", TimeSpan.FromSeconds(60)));
+        Assert.False(small.TryAdd("c", TimeSpan.FromSeconds(10)));
+        Assert.False(small.TryAdd("b", TimeSpan.FromSeconds(10)));
+        _time.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(small.TryAdd("c", TimeSpan.FromSeconds(10)));
+        Assert.False(small.TryAdd("b", TimeSpan.FromSeconds(10)));
+    }
+
     [Fact]
     public async Task ADpopBoundTokenNeedsTheProofOfItsKey()
     {

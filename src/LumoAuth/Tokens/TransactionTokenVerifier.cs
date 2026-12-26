@@ -70,6 +70,8 @@ public sealed record TransactionTokenClaims
 
     /// <summary>Whether the transaction's scope holds <paramref name="scope"/>.</summary>
     public bool HasScope(string scope) => Scopes.Contains(scope, StringComparer.Ordinal);
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => Models.ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>

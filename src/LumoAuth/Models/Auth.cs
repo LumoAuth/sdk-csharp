@@ -344,4 +344,6 @@ public sealed record UserInfo : IRawPayload<UserInfo>
     {
         return Raw.ValueKind == JsonValueKind.Object && Raw.TryGetProperty(name, out var value) ? value : null;
     }
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }

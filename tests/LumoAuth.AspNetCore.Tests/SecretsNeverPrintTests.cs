@@ -20,7 +20,7 @@ public class SecretsNeverPrintTests
 
     /// <summary>Members that hold a credential: tokens, secrets, passwords, assertions, private keys, PKCE verifiers, codes, Authorization values.</summary>
     private static readonly Regex SecretName = new(
-        "(secret|password|assertion|privatekey|verifier|apikey)|^code$|^authorization$|^token$|token$",
+        "(secret|password|assertion|privatekey|verifier|apikey)|^code$|^authorization$|^token$|token(hint)?$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>Members whose name looks like a credential but that hold none.</summary>
@@ -115,7 +115,7 @@ public class SecretsNeverPrintTests
             typeof(Pkce.Pair), typeof(AuthorizationCodeFlow.PendingLogin), typeof(LumoAuth.Internal.HttpTransport.Config),
             typeof(LumoAuthClient.ApiClientConfig), typeof(LumoAuth.AspNetCore.Authorization.LumoAuthPrincipal), typeof(PoppyRequest),
             typeof(ClientRegistration), typeof(ConnectionToken), typeof(WorkloadAttestation), typeof(WorkloadAttestationRequest),
-            typeof(BackchannelAuthenticationRequest), typeof(AuthorizationResponse),
+            typeof(BackchannelAuthenticationRequest), typeof(AuthorizationResponse), typeof(UserAuthorizationRequest),
         })
         {
             Assert.Contains(expected.FullName!, names);
@@ -138,6 +138,45 @@ public class SecretsNeverPrintTests
         using var dpop = new LumoAuth.Jose.DpopProofSigner(LumoAuth.Jose.JwtSigningKey.FromPem(pem));
         Assert.DoesNotContain("PRIVATE", dpop.ToString());
         Assert.DoesNotContain("PRIVATE", new LumoAuth.Jose.ClientAssertionSigner(LumoAuth.Jose.JwtSigningKey.FromPem(pem)).ToString());
+    }
+
+    /// <summary>The records that keep the complete JSON of an answer or a token.</summary>
+    public static IEnumerable<object[]> JsonHoldingTypes()
+        => Assemblies.SelectMany(a => a.GetTypes())
+            .Where(t => t.IsClass && !t.IsAbstract && t.GetMethod("<Clone>$") is not null && JsonMembers(t).Any())
+            .OrderBy(t => t.FullName, StringComparer.Ordinal)
+            .Select(t => new object[] { t.FullName! });
+
+    private static IEnumerable<FieldInfo> JsonMembers(Type type)
+        => InstanceFields(type).Where(f => f.FieldType == typeof(System.Text.Json.JsonElement) && MemberName(f) is "Raw" or "Claims" or "Header");
+
+    [Theory]
+    [MemberData(nameof(JsonHoldingTypes))]
+    public void TheCompleteJsonNeverAppearsInToString(string typeName)
+    {
+        var type = Assemblies.Select(a => a.GetType(typeName)).First(t => t is not null)!;
+        var value = type.GetConstructor(Type.EmptyTypes) is not null ? Activator.CreateInstance(type)! : RuntimeHelpers.GetUninitializedObject(type);
+        using var json = System.Text.Json.JsonDocument.Parse($$"""{"alg":"RS256","later_member":"{{S}}raw"}""");
+        foreach (var field in InstanceFields(type).Where(f => f.FieldType == typeof(string) && f.GetValue(value) is null))
+        {
+            field.SetValue(value, "");
+        }
+        foreach (var field in JsonMembers(type))
+        {
+            field.SetValue(value, json.RootElement);
+        }
+        Assert.DoesNotContain(S, value.ToString());
+        Assert.StartsWith(type.Name + " {", value.ToString());
+    }
+
+    [Fact]
+    public void AConsentAddressIsPrintedWithoutItsQuery()
+    {
+        var consent = new LumoAuth.AAuth.AAuthTokenResponse { RequestToken = S + "rt", AuthorizationUri = "https://lumo/aauth/consent?request_token=" + S + "rt" }.ToString();
+        Assert.DoesNotContain(S, consent);
+        Assert.Contains("AuthorizationUri = https://lumo/aauth/consent", consent);
+        var decision = new AbacDecision { Raw = System.Text.Json.JsonDocument.Parse("{}").RootElement };
+        Assert.Contains("Raw = present", decision.ToString());
     }
 
     [Fact]

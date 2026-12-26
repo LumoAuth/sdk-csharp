@@ -129,7 +129,18 @@ public abstract class AAuthPublicKey : IDisposable
     /// <summary>The key as SPKI PEM.</summary>
     public abstract string ToPem();
 
-    /// <summary>Builds a verification key from a JWK (OKP/Ed25519, RSA, or EC).</summary>
+    private const int MinRsaBits = 2048;
+    private const int MaxRsaBits = 8192;
+    private const int MaxRsaExponentBits = 64;
+
+    /// <summary>The length of a big-endian number without its leading zeros.</summary>
+    private static long BitLength(ReadOnlySpan<byte> number)
+    {
+        var digits = number.TrimStart((byte)0);
+        return digits.IsEmpty ? 0 : (digits.Length * 8L) - System.Numerics.BitOperations.LeadingZeroCount((uint)digits[0]) + 24;
+    }
+
+    /// <summary>Builds a verification key from a JWK (OKP/Ed25519, RSA with 2048 to 8192 bits, or EC).</summary>
     public static AAuthPublicKey FromJwk(Jwk jwk)
     {
         ArgumentNullException.ThrowIfNull(jwk);
@@ -152,8 +163,16 @@ public abstract class AAuthPublicKey : IDisposable
                 }
                 case "RSA":
                 {
+                    var modulus = Jwk.DecodeMember(jwk.N, "n");
+                    var exponent = Jwk.DecodeMember(jwk.E, "e");
+                    // A short key can be broken, and a very large key or exponent makes one verification slow.
+                    var bits = BitLength(modulus);
+                    if (bits is < MinRsaBits or > MaxRsaBits || BitLength(exponent) > MaxRsaExponentBits)
+                    {
+                        throw new LumoAuthValidationException($"an RSA key must have {MinRsaBits} to {MaxRsaBits} bits and an exponent of at most {MaxRsaExponentBits} bits");
+                    }
                     var rsa = RSA.Create();
-                    rsa.ImportParameters(new RSAParameters { Modulus = Jwk.DecodeMember(jwk.N, "n"), Exponent = Jwk.DecodeMember(jwk.E, "e") });
+                    rsa.ImportParameters(new RSAParameters { Modulus = modulus, Exponent = exponent });
                     return new RsaPublicKey(rsa);
                 }
                 case "EC":

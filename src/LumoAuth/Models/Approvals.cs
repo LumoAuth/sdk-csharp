@@ -64,8 +64,8 @@ public sealed record ApprovalRequest
     public required string Reason { get; init; }
 
     /// <summary>
-    /// The user who is asked (email address or user ID). Leave it out, and LumoAuth asks the agent's owner. Null and
-    /// the empty string both mean "not given".
+    /// The user who is asked (email address or user ID). Leave it out or set null, and LumoAuth asks the agent's
+    /// owner. An empty value is refused.
     /// </summary>
     public string? OnBehalfOf { get; init; }
 
@@ -174,9 +174,9 @@ public sealed record ApprovalRequest
         {
             throw new LumoAuthValidationException("reason is required");
         }
-        if (!string.IsNullOrEmpty(OnBehalfOf) && string.IsNullOrWhiteSpace(OnBehalfOf))
+        if (OnBehalfOf is not null && string.IsNullOrWhiteSpace(OnBehalfOf))
         {
-            throw new LumoAuthValidationException("OnBehalfOf is white space: name a user, or leave it out to ask the agent's owner");
+            throw new LumoAuthValidationException("OnBehalfOf is empty: name a user, or leave it out to ask the agent's owner");
         }
         if (!Enum.IsDefined(Impact))
         {
@@ -188,7 +188,7 @@ public sealed record ApprovalRequest
             ["reason"] = Reason,
             ["impact"] = Impact.ToWire(),
         };
-        if (!string.IsNullOrEmpty(OnBehalfOf))
+        if (OnBehalfOf is not null)
         {
             // Without this member LumoAuth asks the agent's owner.
             body["on_behalf_of"] = OnBehalfOf;
@@ -413,4 +413,6 @@ public sealed record ApprovalRedemption
 
     /// <summary>LumoAuth's full answer.</summary>
     public JsonElement Raw { get; init; }
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }

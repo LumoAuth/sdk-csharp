@@ -80,6 +80,35 @@ public static class ModelHelpers
     public static string HeaderNames(IEnumerable<KeyValuePair<string, string>>? headers)
         => headers is null ? "[]" : "[" + string.Join(", ", headers.Select(h => h.Key)) + "]";
 
+    /// <summary>
+    /// The members of a record for <c>ToString()</c>, as the compiler prints them, but with the complete JSON of an answer
+    /// or a token (<c>Raw</c>, <c>Claims</c>, <c>Header</c>) as "present" or "absent". That JSON can hold anything that
+    /// LumoAuth sent, so it does not belong in a log line.
+    /// </summary>
+    internal static bool PrintWithoutJson(object record, System.Text.StringBuilder builder, params string[] secrets)
+    {
+        var first = true;
+        foreach (var property in record.GetType().GetProperties(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public))
+        {
+            if (property.GetIndexParameters().Length > 0)
+            {
+                continue;
+            }
+            var value = property.GetValue(record);
+            if (secrets.Contains(property.Name, StringComparer.Ordinal))
+            {
+                value = Presence(value?.ToString());
+            }
+            else if (property.Name is "Raw" or "Claims" or "Header" && value is null or JsonElement)
+            {
+                value = value is JsonElement { ValueKind: not JsonValueKind.Undefined } ? "present" : "absent";
+            }
+            builder.Append(first ? "" : ", ").Append(property.Name).Append(" = ").Append(value);
+            first = false;
+        }
+        return !first;
+    }
+
     /// <summary>Renders scopes for the wire.</summary>
     public static string JoinScopes(IEnumerable<string>? scopes) => scopes is null ? "" : string.Join(' ', scopes);
 

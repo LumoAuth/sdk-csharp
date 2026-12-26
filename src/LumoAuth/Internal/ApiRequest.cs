@@ -131,7 +131,6 @@ public sealed class ApiRequest
         return this;
     }
 
-    /// <summary>Whether a default header of the client goes with this request.</summary>
     /// <summary>
     /// The request may go to another server than LumoAuth: a resource server that the caller names, or the token
     /// endpoint of another authorization server. It then carries no credential of the client and none of the headers
@@ -146,6 +145,16 @@ public sealed class ApiRequest
 
     internal bool AllowsOtherOrigin { get; private set; }
 
+    /// <summary>The answer is a discovery document, a key set or a metadata document, which has a smaller size limit.</summary>
+    internal ApiRequest ForDocument()
+    {
+        ResponseLimit = HttpTransport.MaxDocumentBytes;
+        return this;
+    }
+
+    internal int ResponseLimit { get; private set; } = HttpTransport.MaxResponseBytes;
+
+    /// <summary>Whether a default header of the client goes with this request.</summary>
     internal bool SendsDefaultHeader(string name)
     {
         if (OmitsDefaultHeaders)

@@ -7,7 +7,7 @@ namespace LumoAuth.Tokens;
 /// <summary>
 /// The signing keys of an organization's OAuth and OpenID Connect issuer, read from its discovery document
 /// (<c>{issuer}/.well-known/openid-configuration</c>, on a custom domain <c>{domain}/api/v1/.well-known/openid-configuration</c>)
-/// and its <c>jwks_uri</c>, and cached. A <c>kid</c> that the cache does not know causes one new fetch, at most every
+/// and its <c>jwks_uri</c>, and cached for ten minutes. A <c>kid</c> that the cache does not know causes one new fetch, at most every
 /// 30 seconds, so a rotated key is found without a restart. Thread-safe; share one per issuer.
 /// <code>
 /// var keys = IssuerKeySet.For(lumo);                        // the issuer of a configured client
@@ -18,36 +18,27 @@ namespace LumoAuth.Tokens;
 public sealed class IssuerKeySet
 {
     /// <summary>The shortest time between two fetches for an unknown <c>kid</c>.</summary>
-    public static readonly TimeSpan MinRefetchInterval = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan MinRefetchInterval = KeyCache.Pause;
 
     private readonly HttpTransport? _transport;
     private readonly HttpClient? _httpClient;
     private readonly string _metadataBase;
-    private readonly TimeSpan _ttl;
-    private readonly TimeProvider _time;
-    private readonly bool _pinned;
-    private readonly SemaphoreSlim _lock = new(1, 1);
-    private Jwks? _keys;
+    private readonly Jwks? _pinned;
+    private readonly KeyCache _cache;
     private string? _jwksUri;
-    private DateTimeOffset _fetchedAt = DateTimeOffset.MinValue;
 
     /// <summary>
     /// A key set for an issuer. On a custom domain pass the bare domain as <paramref name="issuer"/> and set
     /// <paramref name="customDomain"/>; the documents are then read below <c>{domain}/api/v1</c>.
-    /// <paramref name="keys"/> pins the keys (no fetch at all).
+    /// <paramref name="keys"/> pins the keys (no fetch at all). A <paramref name="ttl"/> above ten minutes counts as ten minutes.
     /// </summary>
     /// <exception cref="LumoAuthConfigException">the issuer is not an http(s) URL, or the two values disagree</exception>
     public IssuerKeySet(string? issuer, string? customDomain = null, HttpClient? httpClient = null, TimeSpan? ttl = null, Jwks? keys = null, TimeProvider? timeProvider = null)
     {
         (Issuer, _metadataBase) = Resolve(issuer, customDomain);
         _httpClient = httpClient;
-        _ttl = ttl is { } t && t > TimeSpan.Zero ? t : TimeSpan.FromHours(1);
-        _time = timeProvider ?? TimeProvider.System;
-        if (keys is not null)
-        {
-            _keys = keys;
-            _pinned = true;
-        }
+        _cache = new KeyCache(FetchAsync, ttl, timeProvider);
+        _pinned = keys;
     }
 
     private IssuerKeySet(HttpTransport transport, TimeProvider? timeProvider)
@@ -55,8 +46,7 @@ public sealed class IssuerKeySet
         _transport = transport;
         Issuer = transport.Issuer;
         _metadataBase = transport.CustomDomain is { } domain ? domain + "/api/v1" : Issuer;
-        _ttl = TimeSpan.FromHours(1);
-        _time = timeProvider ?? TimeProvider.System;
+        _cache = new KeyCache(FetchAsync, null, timeProvider);
     }
 
     /// <summary>The key set of the organization that <paramref name="lumo"/> is configured for (custom domain aware), fetched with its HTTP client.</summary>
@@ -71,92 +61,46 @@ public sealed class IssuerKeySet
     /// <summary>The issuer identifier: the <c>iss</c> of the organization's tokens.</summary>
     public string Issuer { get; }
 
-    /// <summary>The cached keys, fetched when absent or older than the TTL (one hour by default).</summary>
-    public async Task<Jwks> GetAsync(CancellationToken cancellationToken = default)
-    {
-        if (_keys is { } cached && (_pinned || _time.GetUtcNow() - _fetchedAt < _ttl))
-        {
-            return cached;
-        }
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (_keys is { } again && (_pinned || _time.GetUtcNow() - _fetchedAt < _ttl))
-            {
-                return again;
-            }
-            return await RefreshAsync(cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
+    /// <summary>
+    /// The cached keys, fetched when absent or older than the TTL (ten minutes by default, and at most). When a new
+    /// fetch fails, the old keys stay in use until one hour after the last fetch that succeeded.
+    /// </summary>
+    /// <exception cref="LumoAuthTokenException">there are no keys that may still be used (<c>TOKEN_KEYS_UNAVAILABLE</c>)</exception>
+    public Task<Jwks> GetAsync(CancellationToken cancellationToken = default)
+        => _pinned is { } pinned ? Task.FromResult(pinned) : _cache.GetAsync(cancellationToken);
 
     /// <summary>
     /// The key with <paramref name="kid"/>; without a <c>kid</c>, the only key of the set. An unknown <c>kid</c> fetches the
     /// set again (throttled). Null when no key fits.
     /// </summary>
     /// <exception cref="LumoAuthTokenException">the keys cannot be fetched (<c>TOKEN_KEYS_UNAVAILABLE</c>)</exception>
-    public async Task<Jwk?> FindAsync(string? kid, CancellationToken cancellationToken = default)
-    {
-        var keys = await GetAsync(cancellationToken).ConfigureAwait(false);
-        var key = Lookup(keys, kid);
-        if (key is not null || _pinned || _time.GetUtcNow() - _fetchedAt < MinRefetchInterval)
-        {
-            return key;
-        }
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (_time.GetUtcNow() - _fetchedAt < MinRefetchInterval)
-            {
-                return Lookup(_keys ?? keys, kid);
-            }
-            return Lookup(await RefreshAsync(cancellationToken).ConfigureAwait(false), kid);
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
+    public Task<Jwk?> FindAsync(string? kid, CancellationToken cancellationToken = default)
+        => _pinned is { } pinned ? Task.FromResult(KeyCache.Lookup(pinned, kid)) : _cache.FindAsync(kid, cancellationToken);
 
     /// <summary>Drops the cached keys, so the next call fetches them.</summary>
-    public void Invalidate()
-    {
-        if (!_pinned)
-        {
-            _keys = null;
-            _fetchedAt = DateTimeOffset.MinValue;
-        }
-    }
+    public void Invalidate() => _cache.Invalidate();
 
-    private static Jwk? Lookup(Jwks keys, string? kid)
+    private async Task<Jwks> FetchAsync()
     {
-        if (kid is not null)
-        {
-            return keys.Find(kid);
-        }
-        return keys.Keys.Count == 1 ? keys.Keys[0] : null;
-    }
-
-    private async Task<Jwks> RefreshAsync(CancellationToken cancellationToken)
-    {
-        _fetchedAt = _time.GetUtcNow();
         try
         {
-            _jwksUri ??= await DiscoverAsync(cancellationToken).ConfigureAwait(false);
-            var keys = await GetJsonAsync<Jwks>(_jwksUri, cancellationToken).ConfigureAwait(false);
+            _jwksUri ??= await DiscoverAsync(CancellationToken.None).ConfigureAwait(false);
+            var keys = await GetJsonAsync<Jwks>(_jwksUri, CancellationToken.None).ConfigureAwait(false);
             if (keys is null || keys.Keys.Count == 0)
             {
                 throw new LumoAuthTokenException("the issuer's key set has no keys", LumoAuthTokenException.Reasons.KeysUnavailable);
             }
-            _keys = keys;
             return keys;
         }
-        catch (Exception e) when (e is LumoAuthApiException or LumoAuthNetworkException or LumoAuthValidationException and not LumoAuthTokenException)
+        catch (Exception e)
         {
-            throw new LumoAuthTokenException($"cannot read the issuer's signing keys: {e.Message}", LumoAuthTokenException.Reasons.KeysUnavailable, innerException: e);
+            // The discovery document may name another address by the next time.
+            _jwksUri = null;
+            if (e is (LumoAuthApiException or LumoAuthNetworkException or LumoAuthValidationException or System.Text.Json.JsonException) and not LumoAuthTokenException)
+            {
+                throw new LumoAuthTokenException($"cannot read the issuer's signing keys: {e.Message}", LumoAuthTokenException.Reasons.KeysUnavailable, innerException: e);
+            }
+            throw;
         }
     }
 
@@ -176,7 +120,7 @@ public sealed class IssuerKeySet
         var transport = _transport ?? new HttpTransport(new HttpTransport.Config(_metadataBase, null, null, null, null, _httpClient, false, null, null));
         try
         {
-            var element = await transport.SendElementAsync("GET", url, ApiRequest.Empty().NoAuth().ForOtherServers(), cancellationToken).ConfigureAwait(false);
+            var element = await transport.SendElementAsync("GET", url, ApiRequest.Empty().NoAuth().ForOtherServers().ForDocument(), cancellationToken).ConfigureAwait(false);
             if (typeof(T) == typeof(System.Text.Json.JsonElement?))
             {
                 return (T?)(object?)element;

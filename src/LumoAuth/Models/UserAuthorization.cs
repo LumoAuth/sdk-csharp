@@ -37,6 +37,15 @@ public sealed record UserAuthorizationRequest
 
     /// <summary>How long the issued token should live, in seconds.</summary>
     public int? RequestedTtl { get; init; }
+
+    // An ID token names a person and can be replayed as a hint: a debug form shows only that it is there.
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("LoginHint = ").Append(LoginHint).Append(", IdTokenHint = ").Append(ModelHelpers.Presence(IdTokenHint))
+            .Append(", AuthorizationDetails = ").Append(AuthorizationDetails).Append(", BindingMessage = ").Append(BindingMessage)
+            .Append(", RequestedExpiry = ").Append(RequestedExpiry).Append(", RequestedTtl = ").Append(RequestedTtl);
+        return true;
+    }
 }
 
 /// <summary>A started user authorization: the ID to poll with, and how often and how long to poll.</summary>
@@ -53,6 +62,8 @@ public sealed record UserAuthorizationStart
 
     /// <summary>LumoAuth's full answer.</summary>
     public JsonElement Raw { get; init; }
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder, nameof(AuthReqId));
 }
 
 /// <summary>The token that LumoAuth issued after the user approved. It is short-lived, and there is no refresh token.</summary>

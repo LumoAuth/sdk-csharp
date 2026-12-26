@@ -217,7 +217,7 @@ public class AgentApiKeyTests
             ("RequestTransactionTokenAsync", () => agent.RequestTransactionTokenAsync("incoming-token")),
             ("DelegationChain", () => { _ = new DelegationChain(agent); return Task.CompletedTask; }),
             ("JitContext.DelegateOnBehalfOfAsync", async () => { await using var jit = new JitContext(agent); await jit.DelegateOnBehalfOfAsync("user-token"); }),
-            ("JitContext.CallWithEscalationAsync", async () => { await using var jit = new JitContext(agent); (await jit.CallWithEscalationAsync("GET", "https://api.example.com/orders")).Dispose(); }),
+            ("JitContext.CallWithEscalationAsync", async () => { await using var jit = new JitContext(agent); (await jit.CallWithEscalationAsync("GET", "https://api.example.com/orders", options: new JitContext.RequestOptions { AllowedOrigins = new[] { "https://api.example.com" } })).Dispose(); }),
             // The key as a value that the caller passes: the token endpoint never sees it in these two roles.
             ("TokenExchangeAsync subject", () => agent.Client.Auth.TokenExchangeAsync(new TokenExchangeRequest(Key))),
             ("TokenExchangeAsync actor", () => agent.Client.Auth.TokenExchangeAsync(new TokenExchangeRequest("user-token") { ActorToken = Key })),

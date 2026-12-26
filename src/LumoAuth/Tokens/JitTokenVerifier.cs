@@ -77,6 +77,8 @@ public sealed record JitTokenClaims
 
     /// <summary>Whether the approval covers every entry of <paramref name="required"/> (see <see cref="JitTokenVerifier.Covers"/>).</summary>
     public bool Covers(IEnumerable<object> required) => JitTokenVerifier.Covers(AuthorizationDetails, required);
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => Models.ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>
@@ -258,7 +260,11 @@ public sealed class JitTokenVerifier
         };
     }
 
-    /// <summary>Rule 11: every required entry is covered by at least one approved entry.</summary>
+    /// <summary>
+    /// Rule 11: every required entry is covered by at least one approved entry. An entry that is malformed covers nothing
+    /// and is covered by nothing: no string <c>type</c>, <c>actions</c> or <c>locations</c> that is not a list of
+    /// strings, or an <c>identifier</c> that is not a string.
+    /// </summary>
     public static bool Covers(IEnumerable<JsonElement> approved, IEnumerable<object> required)
     {
         var granted = approved.ToArray();
@@ -275,7 +281,7 @@ public sealed class JitTokenVerifier
 
     private static bool EntryCovers(JsonElement required, JsonElement granted)
     {
-        if (required.ValueKind != JsonValueKind.Object || granted.ValueKind != JsonValueKind.Object)
+        if (!IsWellFormed(required) || !IsWellFormed(granted))
         {
             return false;
         }
@@ -311,6 +317,24 @@ public sealed class JitTokenVerifier
             }
         }
         return true;
+    }
+
+    /// <summary>Whether the members that the rule reads have the types that it reads them as. An absent or null member is not given.</summary>
+    private static bool IsWellFormed(JsonElement entry)
+    {
+        if (entry.ValueKind != JsonValueKind.Object || string.IsNullOrEmpty(Json.GetString(entry, "type")))
+        {
+            return false;
+        }
+        foreach (var list in new[] { "actions", "locations" })
+        {
+            if (Json.GetProperty(entry, list) is { ValueKind: not JsonValueKind.Null } value
+                && (value.ValueKind != JsonValueKind.Array || value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String)))
+            {
+                return false;
+            }
+        }
+        return Json.GetProperty(entry, "identifier") is not { ValueKind: not (JsonValueKind.Null or JsonValueKind.String) };
     }
 
     private static List<string> Strings(JsonElement? list)

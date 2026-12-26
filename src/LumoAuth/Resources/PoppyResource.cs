@@ -165,7 +165,7 @@ public sealed class PoppyResource
         // NoAuth keeps the client's bearer token and API key off these calls.
         var request = ApiRequest.Json(body).NoAuth().Header("Authorization", BasicCredentials());
         var route = _http.Resolve(routeName);
-        using var response = await _http.SendRawAsync(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
+        using var response = await _http.SendBufferedAsync(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
         var bytes = await HttpTransport.ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
         var status = (int)response.StatusCode;
         if (status is < 200 or >= 300)

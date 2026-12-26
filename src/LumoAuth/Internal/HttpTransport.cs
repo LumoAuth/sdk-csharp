@@ -24,6 +24,12 @@ public sealed class HttpTransport
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>The largest answer that the SDK reads, in bytes after decompression.</summary>
+    internal const int MaxResponseBytes = 32 * 1024 * 1024;
+
+    /// <summary>The largest discovery document, key set or metadata document that the SDK reads.</summary>
+    internal const int MaxDocumentBytes = 1024 * 1024;
+
     /// <summary>Everything a transport needs; null members take their defaults.</summary>
     public sealed record Config(
         string? BaseUrl,
@@ -100,19 +106,37 @@ public sealed class HttpTransport
         // A custom domain wins: the base URL is then not used for any request.
         BaseUrl = CustomDomain ?? config.BaseUrl!.Trim().TrimEnd('/');
         _orgId = EmptyToNull(config.OrgId);
-        _apiKey = EmptyToNull(config.ApiKey);
-        _agentApiKey = EmptyToNull(config.AgentApiKey);
+        _apiKey = SafeValues.ConfiguredCredential(EmptyToNull(config.ApiKey), "the API key");
+        _agentApiKey = SafeValues.ConfiguredCredential(EmptyToNull(config.AgentApiKey), "the API key of the agent");
         _tokenProvider = config.TokenProvider;
         Timeout = config.Timeout is { } t && t > TimeSpan.Zero ? t : DefaultTimeout;
         _headers = config.Headers is null
             ? new Dictionary<string, string>()
             : new Dictionary<string, string>(config.Headers, StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in _headers)
+        {
+            if (IsCredentialHeader(name) && !SafeValues.FitsHeader(value ?? ""))
+            {
+                throw new LumoAuthConfigException(SafeValues.BadCredential($"the default header {name}"));
+            }
+        }
         _userAgent = string.IsNullOrWhiteSpace(config.UserAgent) ? SdkVersion.UserAgent : config.UserAgent;
-        HttpClient = config.HttpClient ?? BuildClient(config.SkipCertValidation);
-        OwnsHttpClient = config.HttpClient is null;
+        if (config.HttpClient is { } supplied)
+        {
+            HttpClient = supplied;
+            GeneratedClientHttpClient = supplied;
+        }
+        else
+        {
+            var handler = BuildHandler(config.SkipCertValidation);
+            HttpClient = new HttpClient(handler, disposeHandler: true) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+            // The same connections. Disposing HttpClient closes them.
+            GeneratedClientHttpClient = new HttpClient(new OwnOriginHandler(BaseUrl) { InnerHandler = handler }, disposeHandler: false) { Timeout = Timeout };
+            OwnsHttpClient = true;
+        }
     }
 
-    private static HttpClient BuildClient(bool skipCertValidation)
+    private static SocketsHttpHandler BuildHandler(bool skipCertValidation)
     {
         // PooledConnectionLifetime lets a long-lived client pick up DNS changes, the
         // documented pattern for singletons that are not managed by IHttpClientFactory.
@@ -127,7 +151,26 @@ public sealed class HttpTransport
             // Local development only.
             handler.SslOptions.RemoteCertificateValidationCallback = static (_, _, _, _) => true;
         }
-        return new HttpClient(handler, disposeHandler: true) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
+        return handler;
+    }
+
+    /// <summary>
+    /// For the generated API client, which puts the credential on every request as a default header: a request to
+    /// another origin is refused.
+    /// </summary>
+    private sealed class OwnOriginHandler : DelegatingHandler
+    {
+        private readonly Uri _own;
+
+        public OwnOriginHandler(string baseUrl)
+        {
+            _own = Uri.TryCreate(baseUrl, UriKind.Absolute, out var own) ? own : new Uri("https://invalid.invalid");
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => request.RequestUri is { IsAbsoluteUri: true } target && SafeValues.SameOrigin(target, _own)
+                ? base.SendAsync(request, cancellationToken)
+                : throw new LumoAuthValidationException($"this HttpClient carries a LumoAuth credential and sends only to {SafeValues.Origin(_own)}");
     }
 
     // ── Accessors ─────────────────────────────────────────────────────
@@ -207,6 +250,12 @@ public sealed class HttpTransport
 
     public HttpClient HttpClient { get; }
 
+    /// <summary>
+    /// The HTTP client for the generated API client. For a client that the SDK created, it follows no redirect, sends only
+    /// to <see cref="BaseUrl"/>, and has the configured timeout. A client that the application supplied is given as it is.
+    /// </summary>
+    internal HttpClient GeneratedClientHttpClient { get; }
+
     /// <summary>Whether the transport created its own <see cref="HttpClient"/> (and so may dispose it).</summary>
     public bool OwnsHttpClient { get; }
 
@@ -219,8 +268,9 @@ public sealed class HttpTransport
         {
             return null;
         }
-        var token = await _tokenProvider(cancellationToken).ConfigureAwait(false);
-        return string.IsNullOrEmpty(token) ? null : token;
+        // Null means that there is no token now. A value that is given and empty is an error: the request would
+        // otherwise go out with another credential than the caller meant.
+        return SafeValues.ConfiguredCredential(await _tokenProvider(cancellationToken).ConfigureAwait(false), "the access token of the TokenProvider");
     }
 
     // ── Route resolution ──────────────────────────────────────────────
@@ -237,6 +287,10 @@ public sealed class HttpTransport
         var filled = parameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(parameters, StringComparer.Ordinal);
+        foreach (var (name, value) in filled)
+        {
+            RefuseDotSegment(name, value);
+        }
         if (CustomDomain is not null)
         {
             return new Routes.Route(route.Method, Routes.BuildPath(WithoutOrgSegment(route.Path), filled));
@@ -249,6 +303,7 @@ public sealed class HttpTransport
                 throw new LumoAuthConfigException(
                     $"org ID is required for \"{routeName}\" - pass OrgId in the options or set LUMOAUTH_ORG_ID");
             }
+            RefuseDotSegment("orgId", _orgId);
             filled["orgId"] = _orgId;
         }
         return new Routes.Route(route.Method, Routes.BuildPath(route.Path, filled));
@@ -269,7 +324,20 @@ public sealed class HttpTransport
             throw new LumoAuthConfigException(
                 "org ID is required for this call - pass OrgId in the options or set LUMOAUTH_ORG_ID");
         }
+        RefuseDotSegment("orgId", _orgId);
         return Routes.BuildPath(Routes.OrgScopedPrefix, new Dictionary<string, string> { ["orgId"] = _orgId }) + path;
+    }
+
+    /// <summary>
+    /// Refuses <c>.</c> and <c>..</c> as the value of a path parameter. Percent-encoding does not change a dot, so an
+    /// HTTP client or a proxy removes such a segment and the request reaches another route.
+    /// </summary>
+    private static void RefuseDotSegment(string name, string? value)
+    {
+        if (value is "." or "..")
+        {
+            throw new LumoAuthValidationException($"the path parameter {name} must not be \".\" or \"..\"");
+        }
     }
 
     /// <summary>A route template without the leading <c>/orgs/{orgId}</c> segment; other templates are returned as they are.</summary>
@@ -304,14 +372,15 @@ public sealed class HttpTransport
     public async Task<T?> CallAsync<T>(string routeName, IReadOnlyDictionary<string, string>? parameters, ApiRequest? request, CancellationToken cancellationToken) where T : class
     {
         var route = Resolve(routeName, parameters);
-        return await SendAsync<T>(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
+        // An error names the route and not the path, which can hold a token.
+        return Json.Convert<T>(await SendElementAsync(route.Method, route.Path, routeName, request, cancellationToken).ConfigureAwait(false), routeName);
     }
 
     /// <summary>Invokes a registry route and returns the decoded JSON element (null for an empty body).</summary>
     public async Task<JsonElement?> CallElementAsync(string routeName, IReadOnlyDictionary<string, string>? parameters, ApiRequest? request, CancellationToken cancellationToken)
     {
         var route = Resolve(routeName, parameters);
-        return await SendElementAsync(route.Method, route.Path, request, cancellationToken).ConfigureAwait(false);
+        return await SendElementAsync(route.Method, route.Path, routeName, request, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Sends to a path (joined to the base URL) or an absolute URL and decodes the response.</summary>
@@ -322,9 +391,12 @@ public sealed class HttpTransport
     }
 
     /// <summary>Sends and returns the decoded JSON element, mapping non-2xx statuses to exceptions.</summary>
-    public async Task<JsonElement?> SendElementAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
+    public Task<JsonElement?> SendElementAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
+        => SendElementAsync(method, pathOrUrl, pathOrUrl, request, cancellationToken);
+
+    private async Task<JsonElement?> SendElementAsync(string method, string pathOrUrl, string context, ApiRequest? request, CancellationToken cancellationToken)
     {
-        using var response = await SendRawAsync(method, pathOrUrl, request, cancellationToken).ConfigureAwait(false);
+        using var response = await SendBufferedAsync(method, pathOrUrl, request, cancellationToken).ConfigureAwait(false);
         var body = await ReadBodyAsync(response, cancellationToken).ConfigureAwait(false);
         var status = (int)response.StatusCode;
         if (status is < 200 or >= 300)
@@ -337,7 +409,7 @@ public sealed class HttpTransport
         }
         try
         {
-            return Json.Parse(body, pathOrUrl);
+            return Json.Parse(body, context);
         }
         catch (LumoAuthValidationException e)
         {
@@ -348,9 +420,20 @@ public sealed class HttpTransport
 
     /// <summary>
     /// Performs the request and returns the response untouched: transport failures are wrapped,
-    /// HTTP statuses are not interpreted. The caller disposes the response.
+    /// HTTP statuses are not interpreted. The caller disposes the response. The timeout ends when the headers are
+    /// there, and the body has no size limit: the caller reads it as a stream.
     /// </summary>
-    public async Task<HttpResponseMessage> SendRawAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
+    public Task<HttpResponseMessage> SendRawAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
+        => SendAttemptsAsync(method, pathOrUrl, request, buffer: false, cancellationToken);
+
+    /// <summary>
+    /// <see cref="SendRawAsync"/> for a call whose body the SDK reads itself: the body is in memory when the method
+    /// returns. The timeout covers the body too, and an answer above the size limit is refused.
+    /// </summary>
+    internal Task<HttpResponseMessage> SendBufferedAsync(string method, string pathOrUrl, ApiRequest? request, CancellationToken cancellationToken)
+        => SendAttemptsAsync(method, pathOrUrl, request, buffer: true, cancellationToken);
+
+    private async Task<HttpResponseMessage> SendAttemptsAsync(string method, string pathOrUrl, ApiRequest? request, bool buffer, CancellationToken cancellationToken)
     {
         var req = request ?? ApiRequest.Empty();
         var isPath = IsPath(pathOrUrl);
@@ -409,13 +492,20 @@ public sealed class HttpTransport
                 merged[TraceContext.HeaderName] = traceparent;
             }
             RefuseAgentApiKeyMisuse(ownOrigin, form, merged);
+            foreach (var (name, value) in merged)
+            {
+                if (IsCredentialHeader(name) && !SafeValues.FitsHeader(value))
+                {
+                    throw new LumoAuthValidationException(SafeValues.BadCredential($"the credential in the {name} header"));
+                }
+            }
             if (credential is null)
             {
                 credential = ownOrigin ? await ResolveCredentialAsync(merged, req, cancellationToken).ConfigureAwait(false) : default(Credential);
                 // A DPoP proof goes along with a DPoP-bound bearer token (with ath), and on a token-endpoint style call that asks for one (without).
                 withProof = dpop is not null && (credential.Value.DpopBound || req.WantsDpopProof);
             }
-            var response = await SendOnceAsync(method, uri, target, req, form, merged, credential.Value, withProof ? dpop : null, nonce, cancellationToken).ConfigureAwait(false);
+            var response = await SendOnceAsync(method, uri, target, req, form, merged, credential.Value, withProof ? dpop : null, nonce, buffer, cancellationToken).ConfigureAwait(false);
             if (!withProof)
             {
                 return response;
@@ -437,12 +527,10 @@ public sealed class HttpTransport
     }
 
     /// <summary>Whether a request goes to LumoAuth: the same scheme, host and port as <see cref="BaseUrl"/>.</summary>
-    private bool IsOwnOrigin(Uri target) => Uri.TryCreate(BaseUrl, UriKind.Absolute, out var own) && SameOrigin(own, target);
+    private bool IsOwnOrigin(Uri target) => Uri.TryCreate(BaseUrl, UriKind.Absolute, out var own) && SafeValues.SameOrigin(own, target);
 
-    private static bool SameOrigin(Uri a, Uri b)
-        => string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
-           && string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase)
-           && a.Port == b.Port;
+    private static bool IsCredentialHeader(string name)
+        => name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) || name.Equals("X-API-Key", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether an address is a path (true) or a full URL (false). A path starts with one <c>/</c>, and a full URL with
@@ -517,14 +605,14 @@ public sealed class HttpTransport
         {
             return false;
         }
-        // Buffered, so that the caller can still read the body when this is not a nonce request.
-        await response.Content.LoadIntoBufferAsync().ConfigureAwait(false);
+        // SendOnceAsync has read the body into memory, so the caller can still read it when this is not a nonce request.
         var body = ParseBody(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
         return Json.GetString(body, "error") == Jose.DpopProofSigner.UseDpopNonce;
     }
 
+    /// <summary>Sends one attempt. An error names the origin only: a path can hold a token, such as the one of an approval.</summary>
     private async Task<HttpResponseMessage> SendOnceAsync(string method, Uri uri, string target, ApiRequest req, IReadOnlyDictionary<string, string?>? form,
-        Dictionary<string, string> merged, Credential credential, Jose.IDpopProofProvider? dpop, string? nonce, CancellationToken cancellationToken)
+        Dictionary<string, string> merged, Credential credential, Jose.IDpopProofProvider? dpop, string? nonce, bool buffer, CancellationToken cancellationToken)
     {
         using var message = new HttpRequestMessage(new HttpMethod(method.ToUpperInvariant()), uri);
         string? contentType = null;
@@ -591,17 +679,44 @@ public sealed class HttpTransport
 
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(req.TimeoutOverride ?? Timeout);
+        HttpResponseMessage? response = null;
         try
         {
-            return await HttpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token).ConfigureAwait(false);
+            response = await HttpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token).ConfigureAwait(false);
+            if (buffer || (dpop is not null && (int)response.StatusCode == 400))
+            {
+                // The same timer runs on: a server that sends its body slowly cannot hold the call longer than the timeout.
+                var content = response.Content;
+                var body = new ByteArrayContent(await ReadLimitedAsync(content, req.ResponseLimit, uri, timeoutSource.Token).ConfigureAwait(false));
+                foreach (var (name, values) in content.Headers)
+                {
+                    if (!name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                    {
+                        body.Headers.TryAddWithoutValidation(name, values);
+                    }
+                }
+                response.Content = body;
+                content.Dispose();
+            }
+            var complete = response;
+            response = null;
+            return complete;
         }
         catch (OperationCanceledException e) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new LumoAuthNetworkException($"request to {target} timed out after {(req.TimeoutOverride ?? Timeout).TotalSeconds:0.#}s", e);
+            throw new LumoAuthNetworkException($"the request to {SafeValues.Origin(uri)} timed out after {(req.TimeoutOverride ?? Timeout).TotalSeconds:0.#}s", e);
         }
         catch (HttpRequestException e)
         {
-            throw new LumoAuthNetworkException($"request to {target} failed: {e.Message}", e);
+            throw new LumoAuthNetworkException($"the request to {SafeValues.Origin(uri)} failed: {e.Message}", e);
+        }
+        catch (IOException e)
+        {
+            throw new LumoAuthNetworkException($"reading the response from {SafeValues.Origin(uri)} failed: {e.Message}", e);
+        }
+        finally
+        {
+            response?.Dispose();
         }
     }
 
@@ -615,20 +730,39 @@ public sealed class HttpTransport
         }
     }
 
-    /// <summary>Reads the whole body, wrapping transport failures mid-stream.</summary>
+    /// <summary>Reads a body up to a number of bytes, counted after decompression. A larger body is refused, not cut.</summary>
+    /// <exception cref="LumoAuthNetworkException">The body is larger than <paramref name="limit"/>.</exception>
+    internal static async Task<byte[]> ReadLimitedAsync(HttpContent content, int limit, Uri? source, CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var body = new MemoryStream();
+        var part = new byte[16 * 1024];
+        int count;
+        while ((count = await stream.ReadAsync(part, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            if (body.Length + count > limit)
+            {
+                throw new LumoAuthNetworkException($"the answer from {(source is null ? "the server" : SafeValues.Origin(source))} is larger than {limit} bytes, so it was not read", null);
+            }
+            body.Write(part, 0, count);
+        }
+        return body.ToArray();
+    }
+
+    /// <summary>Reads the whole body, wrapping transport failures mid-stream. A body above 32 MiB is refused.</summary>
     public static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         try
         {
-            return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            return await ReadLimitedAsync(response.Content, MaxResponseBytes, response.RequestMessage?.RequestUri, cancellationToken).ConfigureAwait(false);
         }
         catch (HttpRequestException e)
         {
-            throw new LumoAuthNetworkException($"reading the response from {response.RequestMessage?.RequestUri} failed: {e.Message}", e);
+            throw new LumoAuthNetworkException($"reading the response failed: {e.Message}", e);
         }
         catch (IOException e)
         {
-            throw new LumoAuthNetworkException($"reading the response from {response.RequestMessage?.RequestUri} failed: {e.Message}", e);
+            throw new LumoAuthNetworkException($"reading the response failed: {e.Message}", e);
         }
     }
 

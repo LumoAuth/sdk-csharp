@@ -89,6 +89,8 @@ public sealed record AbacDecision : IRawPayload<AbacDecision>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AbacDecision WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>An attribute the organization has defined, or a built-in one that LumoAuth provides.</summary>

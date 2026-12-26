@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using LumoAuth.AAuth;
 using LumoAuth.Errors;
@@ -79,10 +78,16 @@ public interface IDpopReplayCache
     bool TryAdd(string key, TimeSpan ttl);
 }
 
-/// <summary>An in-process <see cref="IDpopReplayCache"/> with a size bound.</summary>
+/// <summary>
+/// An in-process <see cref="IDpopReplayCache"/> with a size bound. Thread-safe: of two calls with one key at the same
+/// time, one gets true. A cache that is full of keys that have not expired answers false for a new one, so the proof is
+/// refused. It never forgets a key early to make room, because a proof with a forgotten key could be used again.
+/// </summary>
 public sealed class InMemoryDpopReplayCache : IDpopReplayCache
 {
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _seen = new(StringComparer.Ordinal);
+    private readonly object _gate = new();
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+    private readonly PriorityQueue<string, DateTimeOffset> _expiry = new();
     private readonly int _maxEntries;
     private readonly TimeProvider _time;
 
@@ -94,23 +99,22 @@ public sealed class InMemoryDpopReplayCache : IDpopReplayCache
 
     public bool TryAdd(string key, TimeSpan ttl)
     {
-        var now = _time.GetUtcNow();
-        if (_seen.Count >= _maxEntries)
+        ArgumentNullException.ThrowIfNull(key);
+        lock (_gate)
         {
-            foreach (var (k, until) in _seen)
+            var now = _time.GetUtcNow();
+            while (_expiry.TryPeek(out var oldest, out var until) && until <= now)
             {
-                if (until <= now)
-                {
-                    _seen.TryRemove(k, out _);
-                }
+                _expiry.Dequeue();
+                _seen.Remove(oldest);
             }
+            if (_seen.Count >= _maxEntries || !_seen.Add(key))
+            {
+                return false;
+            }
+            _expiry.Enqueue(key, now + ttl);
+            return true;
         }
-        if (_seen.TryGetValue(key, out var existing) && existing > now)
-        {
-            return false;
-        }
-        _seen[key] = now + ttl;
-        return true;
     }
 }
 
@@ -187,6 +191,8 @@ public sealed record AccessTokenClaims
 
     /// <summary>The RFC 9396 <c>authorization_details</c> of the token, when it carries them.</summary>
     public IReadOnlyList<JsonElement> AuthorizationDetails => Json.ToList(Json.GetProperty(Claims, "authorization_details"));
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => Models.ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>
@@ -206,7 +212,8 @@ public sealed record AccessTokenClaims
 /// <c>iss</c>; <c>aud</c> contains the resource; <c>exp</c> and <c>nbf</c> with the clock skew; a <c>sub</c>; a test token
 /// (<c>token_use=test</c>) is refused; and for a DPoP-bound token (<c>cnf.jkt</c>) the proof of the request: the DPoP
 /// scheme, <c>typ</c>, signature, the key's thumbprint, <c>htm</c>, <c>htu</c>, <c>iat</c>, <c>ath</c>, the nonce when one is
-/// expected, and a <c>jti</c> seen only once. Every refusal is a <see cref="LumoAuthTokenException"/>; revocation before
+/// expected, and a <c>jti</c> seen only once. A <c>cnf</c> without a <c>jkt</c> is refused, because the verifier cannot
+/// check that binding. Every refusal is a <see cref="LumoAuthTokenException"/>; revocation before
 /// <c>exp</c> is not checked (use introspection for that).
 /// </summary>
 public sealed class AccessTokenVerifier
@@ -391,6 +398,12 @@ public sealed class AccessTokenVerifier
             Header = parts.Header,
         };
 
+        if (cnf is { ValueKind: not JsonValueKind.Null } && string.IsNullOrWhiteSpace(result.DpopThumbprint))
+        {
+            // Bound to a key in a way that this verifier cannot check, such as a client certificate. Accepting it as a
+            // plain bearer token would drop the binding.
+            throw Dpop("the token is bound to a key that this API cannot check (cnf without a jkt)", LumoAuthTokenException.Reasons.DpopNotBound, "invalid_token");
+        }
         if (dpop is not null && dpop.Scheme.Equals(DpopProofSigner.Scheme, StringComparison.OrdinalIgnoreCase) && !result.IsDpopBound)
         {
             throw Dpop("the token is not DPoP-bound but came with the DPoP scheme", LumoAuthTokenException.Reasons.DpopNotBound, "invalid_token");

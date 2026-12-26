@@ -60,7 +60,7 @@ public sealed class LumoAuthClient : IDisposable
 
     /// <summary>A client credentialed with an API key, the common backend case.</summary>
     public LumoAuthClient(string apiKey, string? orgId = null, string? baseUrl = null)
-        : this(new LumoAuthOptions { ApiKey = apiKey, OrgId = orgId, BaseUrl = baseUrl })
+        : this(new LumoAuthOptions { ApiKey = SafeValues.Required(apiKey, nameof(apiKey)), OrgId = orgId, BaseUrl = baseUrl })
     {
     }
 
@@ -172,7 +172,10 @@ public sealed class LumoAuthClient : IDisposable
     /// var cfg = await lumo.ApiClientConfigAsync();
     /// var configuration = new LumoAuth.ApiClient.Client.Configuration { BasePath = cfg.BasePath };
     /// foreach (var (name, value) in cfg.DefaultHeaders) configuration.DefaultHeaders[name] = value;
+    /// var agents = new LumoAuth.ApiClient.Api.AdminAgentsApi(cfg.HttpClient, configuration);
     /// </code>
+    /// Pass <c>cfg.HttpClient</c>, as above. It follows no redirect and sends only to this instance, so the credential
+    /// goes nowhere else. When you gave the SDK your own <see cref="System.Net.Http.HttpClient"/>, you get that one back.
     /// The call resolves the current bearer token, so refresh it per token lifetime when using
     /// short-lived agent tokens.
     /// <para>The generated client builds every path with <c>/orgs/{orgId}</c>, as the OpenAPI
@@ -202,7 +205,7 @@ public sealed class LumoAuthClient : IDisposable
         {
             throw new LumoAuthConfigException("no credential available for the generated API client - configure ApiKey or a TokenProvider");
         }
-        return new ApiClientConfig(_http.BaseUrl, headers, _http.HttpClient);
+        return new ApiClientConfig(_http.BaseUrl, headers, _http.GeneratedClientHttpClient);
     }
 
     /// <summary>
@@ -210,7 +213,7 @@ public sealed class LumoAuthClient : IDisposable
     /// </summary>
     /// <param name="BasePath">the server URL, without a trailing slash</param>
     /// <param name="DefaultHeaders">exactly one credential header: X-API-Key or Authorization</param>
-    /// <param name="HttpClient">this client's underlying HTTP client</param>
+    /// <param name="HttpClient">the HTTP client to give to each API class</param>
     public sealed record ApiClientConfig(string BasePath, IReadOnlyDictionary<string, string> DefaultHeaders, HttpClient HttpClient)
     {
         /// <summary>The credential header shows by name only.</summary>
@@ -221,7 +224,11 @@ public sealed class LumoAuthClient : IDisposable
         }
     }
 
-    /// <summary>A client with the same connection settings but a different credential: the way to run checks as a specific user.</summary>
+    /// <summary>
+    /// A client with the same connection settings but a different credential: the way to run checks as a specific user.
+    /// The new client has this token and no API key.
+    /// </summary>
+    /// <exception cref="LumoAuthValidationException">The token is null, empty or white space.</exception>
     public LumoAuthClient WithAccessToken(string accessToken) => WithAccessToken(accessToken, _http.Dpop);
 
     /// <summary>
@@ -235,7 +242,8 @@ public sealed class LumoAuthClient : IDisposable
             BaseUrl = BaseUrl,
             OrgId = OrgId,
             CustomDomain = CustomDomain,
-            AccessToken = accessToken,
+            AccessToken = SafeValues.Required(accessToken, nameof(accessToken)),
+            IgnoreEnvironmentApiKey = true,
             ClientId = _clientId,
             ClientSecret = _clientSecret,
             HttpClient = _http.HttpClient,
@@ -257,6 +265,7 @@ public sealed class LumoAuthClient : IDisposable
             OrgId = OrgId,
             CustomDomain = CustomDomain,
             CredentialOptional = true,
+            IgnoreEnvironmentApiKey = true,
             HttpClient = _http.HttpClient,
             Timeout = _http.Timeout,
             Dpop = dpop,

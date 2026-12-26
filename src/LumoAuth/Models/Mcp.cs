@@ -40,6 +40,8 @@ public sealed record McpToolDecision : IRawPayload<McpToolDecision>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public McpToolDecision WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>
@@ -54,4 +56,6 @@ public sealed record AgentMcpToolDecision : IRawPayload<AgentMcpToolDecision>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public AgentMcpToolDecision WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }

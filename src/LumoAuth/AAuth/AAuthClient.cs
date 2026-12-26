@@ -311,14 +311,14 @@ public sealed class AAuthClient : IDisposable
     /// <summary>The organization's AAuth issuer metadata.</summary>
     public async Task<AAuthIssuerMetadata> DiscoverIssuerAsync(CancellationToken cancellationToken = default)
     {
-        return await _http.CallAsync<AAuthIssuerMetadata>(Routes.AAuthIssuerMetadata, null, ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false)
+        return await _http.CallAsync<AAuthIssuerMetadata>(Routes.AAuthIssuerMetadata, null, ApiRequest.Empty().NoAuth().ForDocument(), cancellationToken).ConfigureAwait(false)
                ?? throw new LumoAuthValidationException("the issuer metadata endpoint returned no body");
     }
 
     /// <summary>Metadata for the organization's active agents (the endpoint returns one object or an array).</summary>
     public async Task<IReadOnlyList<AAuthAgentMetadata>> DiscoverAgentsAsync(CancellationToken cancellationToken = default)
     {
-        var node = await _http.CallElementAsync(Routes.AAuthAgentMetadata, null, ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false);
+        var node = await _http.CallElementAsync(Routes.AAuthAgentMetadata, null, ApiRequest.Empty().NoAuth().ForDocument(), cancellationToken).ConfigureAwait(false);
         return OneOrMany<AAuthAgentMetadata>(node, "aauth.agentMetadata");
     }
 
@@ -326,14 +326,14 @@ public sealed class AAuthClient : IDisposable
     public async Task<IReadOnlyList<AAuthResourceMetadata>> DiscoverResourceAsync(string resourceUrl, CancellationToken cancellationToken = default)
     {
         var target = resourceUrl.TrimEnd('/') + "/.well-known/aauth-resource";
-        var node = await _http.SendElementAsync("GET", target, ApiRequest.Empty().NoAuth().ForOtherServers(), cancellationToken).ConfigureAwait(false);
+        var node = await _http.SendElementAsync("GET", target, ApiRequest.Empty().NoAuth().ForDocument().ForOtherServers(), cancellationToken).ConfigureAwait(false);
         return OneOrMany<AAuthResourceMetadata>(node, target);
     }
 
     /// <summary>The organization's AAuth signing keys: the keys that verify issued auth tokens.</summary>
     public async Task<Jwks> JwksAsync(CancellationToken cancellationToken = default)
     {
-        return await _http.CallAsync<Jwks>(Routes.AAuthJwks, null, ApiRequest.Empty().NoAuth(), cancellationToken).ConfigureAwait(false)
+        return await _http.CallAsync<Jwks>(Routes.AAuthJwks, null, ApiRequest.Empty().NoAuth().ForDocument(), cancellationToken).ConfigureAwait(false)
                ?? new Jwks();
     }
 

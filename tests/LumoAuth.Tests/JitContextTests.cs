@@ -75,17 +75,190 @@ public class JitContextTests
             : Reply.Json(403, new { error = "insufficient_authorization" }).Header("Insufficient-Authorization-Details", details));
         await using var jit = new JitContext(_server.NewAgent());
         await jit.CreateTaskAsync();
-        using var response = await jit.CallWithEscalationAsync("GET", Url + "/files/q4.pdf");
+        var options = new JitContext.RequestOptions { AllowedOrigins = Listed, AllowedDetails = new object[] { new { type = "file_access", actions = new[] { "read", "list" }, identifier = "q4.pdf" } } };
+        using var response = await jit.CallWithEscalationAsync("GET", "https://files.example.com/files/q4.pdf", options: options);
         Assert.Equal(200, (int)response.StatusCode);
         var permission = _server.Requests.Single(r => r.Path == "/orgs/acme/api/v1/jit/request").Json();
         Assert.Equal("q4.pdf", permission.GetProperty("authorization_details").GetProperty("identifier").GetString());
-        Assert.Equal("Required for user request", permission.GetProperty("justification").GetString());
+        Assert.Equal("The API at https://files.example.com asks for this permission", permission.GetProperty("justification").GetString());
 
         // No hint, or an unusable one: the original 403 stands.
         _server.On("/files/other", Reply.Json(403, new { error = "forbidden" }).Header("Insufficient-Authorization-Details", "%%%"));
-        using var still403 = await jit.CallWithEscalationAsync("GET", Url + "/files/other");
+        using var still403 = await jit.CallWithEscalationAsync("GET", "https://files.example.com/files/other", options: new JitContext.RequestOptions { AllowedOrigins = Listed });
         Assert.Equal(403, (int)still403.StatusCode);
     }
+
+    private const string Files = "https://files.example.com";
+    private static readonly string[] Listed = { Files };
+
+    /// <summary>A server that answers 403 with a request for a permission until it sees the JIT token.</summary>
+    private void AsksFor(string json)
+    {
+        var details = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+        _server.On("/orgs/acme/api/v1/jit/task", Reply.Json(new { task_id = "task_1" }));
+        _server.On("/orgs/acme/api/v1/jit/task/task_1/complete", Reply.Empty(204));
+        _server.On("/orgs/acme/api/v1/jit/request", Reply.Json(new { request_id = "req_1", status = "approved" }));
+        _server.On("/orgs/acme/api/v1/jit/request/req_1/token", Reply.Json(new { access_token = "jit-token" }));
+        _server.On("/files", request => request.Header("Authorization") == "Bearer jit-token"
+            ? Reply.Json(new { content = "..." })
+            : Reply.Json(403, new { error = "insufficient_authorization" }).Header("Insufficient-Authorization-Details", details));
+    }
+
+    private bool Asked => _server.Requests.Any(r => r.Path == "/orgs/acme/api/v1/jit/request");
+
+    [Fact]
+    public async Task WithoutTheOptionNoPermissionIsRequested()
+    {
+        AsksFor("""{"type":"file_access","actions":["read"]}""");
+        await using var jit = new JitContext(_server.NewAgent());
+        await jit.CreateTaskAsync();
+        var e = await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => jit.CallWithEscalationAsync("GET", Files + "/files", options: new JitContext.RequestOptions { AllowedOrigins = Listed }));
+        Assert.Contains("AllowedDetails", e.Message);
+        Assert.Contains(Files, e.Message);
+        Assert.False(Asked);
+        // A call that needs no permission works as before.
+        _server.On("/open", Reply.Json(new { ok = true }));
+        Assert.Equal(200, (int)(await jit.CallWithEscalationAsync("GET", Files + "/open", options: new JitContext.RequestOptions { AllowedOrigins = Listed })).StatusCode);
+    }
+
+    [Theory]
+    // Broader than the entry: another type, action, location, identifier or amount.
+    [InlineData("""{"type":"payment","actions":["read"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read","delete"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["*"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://c"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"identifier":"other.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":11}}""")]
+    // A member that the entry limits is left out.
+    [InlineData("""{"type":"file_access","locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"identifier":"q4.pdf"}""")]
+    // A member that the entry does not name.
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10},"note":"x"}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10},"Actions":["delete"]}""")]
+    // Malformed or empty.
+    [InlineData("""{"type":"file_access","actions":"read","locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read",7],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":[],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"actions":["read"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"identifier":null,"limit":{"max":10}}""")]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://a"],"identifier":"q4.pdf","limit":{"max":10,"max":10}}""")]
+    [InlineData("""{"type":""}""")]
+    [InlineData("""{"actions":["read"]}""")]
+    public async Task APermissionThatIsBroaderThanTheAllowedEntryIsNotRequested(string requested)
+    {
+        AsksFor(requested);
+        await using var jit = new JitContext(_server.NewAgent());
+        await jit.CreateTaskAsync();
+        await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => jit.CallWithEscalationAsync("GET", Files + "/files", options: Limited));
+        Assert.False(Asked);
+    }
+
+    private static readonly JitContext.RequestOptions Limited = new()
+    {
+        AllowedOrigins = Listed,
+        AllowedDetails = new object[] { new { type = "file_access", actions = new[] { "read", "list" }, locations = new[] { "https://a", "https://b" }, identifier = "q4.pdf", limit = new { max = 10 } } },
+    };
+
+    [Theory]
+    [InlineData("""{"type":"file_access","actions":["read"],"locations":["https://b"],"identifier":"q4.pdf","limit":{"max":10}}""")]
+    [InlineData("""{"identifier":"q4.pdf","limit":{"max":10.0},"locations":["https://a","https://b"],"actions":["list","read"],"type":"file_access"}""")]
+    public async Task APermissionWithinTheAllowedEntryIsRequested(string requested)
+    {
+        AsksFor(requested);
+        await using var jit = new JitContext(_server.NewAgent());
+        await jit.CreateTaskAsync();
+        Assert.Equal(200, (int)(await jit.CallWithEscalationAsync("GET", Files + "/files", options: Limited)).StatusCode);
+        Assert.True(Asked);
+    }
+
+    [Theory]
+    [InlineData("""{"type":"file_access","actions":["read"],"identifier":"q4.pdf"}""", false)]
+    [InlineData("""{"type":"file_access","actions":["*"]}""", false)]
+    [InlineData("""{"type":"file_access","actions":["*"],"identifier":"*"}""", true)]
+    public async Task AStarInTheAllowedEntryIsNoWildcard(string requested, bool allowed)
+    {
+        AsksFor(requested);
+        await using var jit = new JitContext(_server.NewAgent());
+        await jit.CreateTaskAsync();
+        var call = jit.CallWithEscalationAsync("GET", Files + "/files", options: new JitContext.RequestOptions
+        {
+            AllowedOrigins = Listed,
+            AllowedDetails = new object[] { new { type = "file_access", actions = new[] { "*" }, identifier = "*" } },
+        });
+        if (allowed)
+        {
+            Assert.Equal(200, (int)(await call).StatusCode);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => call);
+        }
+        Assert.Equal(allowed, Asked);
+    }
+
+    [Fact]
+    public async Task TheCallbackSeesTheRequestAndTheOriginAndDecides()
+    {
+        AsksFor("""{"type":"file_access","actions":["read"]}""");
+        await using var jit = new JitContext(_server.NewAgent());
+        await jit.CreateTaskAsync();
+        var seen = new List<string>();
+        JitContext.RequestOptions Answer(bool value) => new()
+        {
+            AllowedOrigins = Listed,
+            AllowDetails = (details, origin) =>
+            {
+                seen.Add(details.GetProperty("type").GetString() + " " + origin);
+                return value;
+            },
+        };
+        await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => jit.CallWithEscalationAsync("GET", Files + "/files", options: Answer(false)));
+        Assert.False(Asked);
+        // With both options, both must agree.
+        await Assert.ThrowsAsync<LumoAuthPermissionDeniedException>(() => jit.CallWithEscalationAsync("GET", Files + "/files", options: Answer(true) with { AllowedDetails = Array.Empty<object>() }));
+        Assert.False(Asked);
+        using var response = await jit.CallWithEscalationAsync("GET", Files + "/files", options: Answer(true));
+        Assert.Equal(200, (int)response.StatusCode);
+        Assert.Equal("file_access " + Files, seen[^1]);
+    }
+
+    [Theory]
+    [InlineData("http://files.example.com/files")]
+    [InlineData("/files")]
+    public async Task TheAgentsTokenGoesOverHttpsOnly(string url)
+    {
+        AsksFor("""{"type":"file_access"}""");
+        await using var jit = new JitContext(_server.NewAgent());
+        await jit.CreateTaskAsync();
+        await Assert.ThrowsAsync<LumoAuthValidationException>(() => jit.CallWithEscalationAsync("GET", url, options: new JitContext.RequestOptions { AllowedOrigins = Listed, AllowDetails = (_, _) => true }));
+        Assert.DoesNotContain(_server.Requests, r => r.Path == "/files");
+    }
+
+    [Fact]
+    public async Task ADpopBoundAgentSendsAProofToTheResource()
+    {
+        _server.On("/orgs/acme/api/v1/oauth/token", Reply.Json(new { access_token = "bound-token", token_type = "DPoP", expires_in = 3600 }));
+        _server.On("/orgs/acme/api/v1/jit/task", Reply.Json(new { task_id = "task_1" }));
+        _server.On("/orgs/acme/api/v1/jit/task/task_1/complete", Reply.Empty(204));
+        _server.Queue("/files", Reply.Json(401, new { error = "use_dpop_nonce" }).Header("WWW-Authenticate", "DPoP error=\"use_dpop_nonce\"").Header("DPoP-Nonce", "n-1"),
+            Reply.Json(new { ok = true }));
+        using var dpop = LumoAuth.Jose.DpopProofSigner.Generate();
+        await using var jit = new JitContext(_server.NewAgent(configure: o => o.Dpop = dpop));
+        await jit.CreateTaskAsync();
+        Assert.Equal("DPoP bound-token", _server.Last.Header("Authorization"));
+        using var response = await jit.CallWithEscalationAsync("GET", Files + "/files", options: new JitContext.RequestOptions { AllowedOrigins = Listed });
+        Assert.Equal(200, (int)response.StatusCode);
+        Assert.Equal("DPoP bound-token", _server.Last.Header("Authorization"));
+        var proof = Support.Jwt.Claims(_server.Last.Header("DPoP")!);
+        Assert.Equal("n-1", proof.GetProperty("nonce").GetString());
+        Assert.Equal(Files + "/files", proof.GetProperty("htu").GetString());
+    }
+
+    [Fact]
+    public void ABlankDelegatedTokenIsRefused()
+        => Assert.Throws<LumoAuthValidationException>(() => new JitContext(_server.NewAgent(), ""));
 
     [Fact]
     public async Task DelegatesOnBehalfOfAUser()

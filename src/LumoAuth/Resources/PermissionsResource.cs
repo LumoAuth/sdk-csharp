@@ -127,8 +127,10 @@ public sealed class PermissionsResource
         {
             body["context"] = options.Context;
         }
-        var hasUser = !string.IsNullOrWhiteSpace(options.UserId);
-        var hasAgent = !string.IsNullOrWhiteSpace(options.AgentId);
+        SafeValues.RefuseBlank(options.UserId, "CheckOptions.UserId");
+        SafeValues.RefuseBlank(options.AgentId, "CheckOptions.AgentId");
+        var hasUser = options.UserId is not null;
+        var hasAgent = options.AgentId is not null;
         if (hasUser && hasAgent)
         {
             throw new LumoAuthValidationException("set UserId or AgentId on CheckOptions, not both");

@@ -269,6 +269,8 @@ public sealed record PoppyVerification : IRawPayload<PoppyVerification>
             },
         };
     }
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>The values of <see cref="PoppySessionStatus.Status"/>.</summary>
@@ -330,6 +332,8 @@ public sealed record PoppySessionStatus : IRawPayload<PoppySessionStatus>
             Raw = body,
         };
     }
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>

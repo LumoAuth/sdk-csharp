@@ -256,7 +256,7 @@ public class ApprovalRequireVectorTests
             {
                 Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(System.Text.Json.Nodes.JsonNode.Parse(body.GetRawText()), System.Text.Json.Nodes.JsonNode.Parse(server.Only.Body)), name + ": " + server.Only.Body);
             }
-            if (!testCase.GetProperty("input").TryGetProperty("on_behalf_of", out var user) || string.IsNullOrEmpty(user.GetString()))
+            if (!testCase.GetProperty("input").TryGetProperty("on_behalf_of", out _))
             {
                 // LumoAuth then asks the agent's owner.
                 Assert.False(sent.TryGetProperty("on_behalf_of", out _), name);
@@ -292,7 +292,10 @@ public class ApprovalRequireVectorTests
         {
             await Assert.ThrowsAsync<LumoAuthValidationException>(() => client.Approvals.CreateAsync(new ApprovalRequest { TaskId = "t", Reason = "r", AuthorizationDetails = notAnObject }));
         }
-        await Assert.ThrowsAsync<LumoAuthValidationException>(() => client.Approvals.CreateAsync(new ApprovalRequest { TaskId = "t", Reason = "r", OnBehalfOf = "  " }));
+        foreach (var empty in new[] { "", "  " })
+        {
+            await Assert.ThrowsAsync<LumoAuthValidationException>(() => client.Approvals.CreateAsync(new ApprovalRequest { TaskId = "t", Reason = "r", OnBehalfOf = empty }));
+        }
         Assert.Single(facts.Requests);
 
         // The status result shows the uses.

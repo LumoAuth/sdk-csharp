@@ -44,11 +44,37 @@ public sealed class JitContext : IAsyncDisposable
 
         /// <summary>Overrides the context's current task.</summary>
         public string? TaskId { get; init; }
+
+        /// <summary>
+        /// For <see cref="CallWithEscalationAsync"/>: the permissions that the agent may ask for when a resource server
+        /// answers that it needs one, as RFC 9396 objects. The request must be no broader than one entry: the same
+        /// <c>type</c>, only <c>actions</c>, <c>locations</c> and other list values that the entry lists, and the same value
+        /// for every other member. It must state every member that the entry has, and it may have no other member.
+        /// Values are compared literally, so <c>*</c> is no wildcard: use <see cref="AllowDetails"/> for a pattern or a
+        /// highest amount. A malformed or empty request is refused.
+        /// </summary>
+        public IReadOnlyList<object>? AllowedDetails { get; init; }
+
+        /// <summary>
+        /// For <see cref="CallWithEscalationAsync"/>: decides whether the agent may ask for a permission. It gets the
+        /// requested details and the origin of the server, such as <c>https://files.example.com</c>. With
+        /// <see cref="AllowedDetails"/> too, both must agree.
+        /// </summary>
+        public Func<JsonElement, string, bool>? AllowDetails { get; init; }
+
+        /// <summary>
+        /// For <see cref="CallWithEscalationAsync"/>: other origins that may get the agent's token, such as
+        /// <c>https://files.example.com</c>. Without them, the token goes to LumoAuth only. An entry is an exact origin
+        /// without a path: <c>https</c>, or <c>http</c> on this machine. Write the list in your code, and never build it
+        /// from the URL of the call.
+        /// </summary>
+        public IReadOnlyCollection<string>? AllowedOrigins { get; init; }
     }
 
     private readonly ITokenSource _source;
     private readonly LumoAuthClient _client;
     private volatile string? _delegatedToken;
+    private volatile string? _delegatedTokenType;
     private volatile string? _taskId;
     private volatile string? _caepSessionId;
     private volatile string? _parentTaskId;
@@ -68,6 +94,7 @@ public sealed class JitContext : IAsyncDisposable
     public JitContext(ITokenSource source, string? delegatedToken)
     {
         _source = source ?? throw new LumoAuthConfigException("a token source is required (pass a LumoAgent)");
+        SafeValues.RefuseBlank(delegatedToken, nameof(delegatedToken));
         _delegatedToken = delegatedToken;
         _client = new LumoAuthClient(new LumoAuthOptions
         {
@@ -76,7 +103,11 @@ public sealed class JitContext : IAsyncDisposable
             CustomDomain = source.CustomDomain,
             TokenProvider = BearerAsync,
             AgentApiKey = (source as LumoAgent)?.OwnApiKey,
+            IgnoreEnvironmentApiKey = true,
             HttpClient = (source as LumoAgent)?.Client.Transport.HttpClient,
+            Dpop = (source as LumoAgent)?.Dpop,
+            // A delegated token that the caller passed has no known type, and is sent as a plain bearer token.
+            BearerTokenType = () => string.IsNullOrEmpty(_delegatedToken) ? (_source as LumoAgent)?.TokenType ?? "Bearer" : _delegatedTokenType ?? "Bearer",
         });
     }
 
@@ -129,6 +160,7 @@ public sealed class JitContext : IAsyncDisposable
         (_source as LumoAgent)?.RequireOAuthCredential("JitContext.DelegateOnBehalfOfAsync");
         var agentToken = await _source.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
         var exchanged = await _client.Auth.TokenExchangeAsync(new TokenExchangeRequest(userToken) { ActorToken = agentToken }, cancellationToken).ConfigureAwait(false);
+        _delegatedTokenType = exchanged.TokenType;
         _delegatedToken = exchanged.AccessToken;
     }
 
@@ -265,20 +297,34 @@ public sealed class JitContext : IAsyncDisposable
     /// Makes a request and, if the server answers 403 with an
     /// <c>Insufficient-Authorization-Details</c> header, requests exactly the permission that header
     /// names, obtains a JIT token, and retries once.
-    /// <para>This is the auto-escalation path: the resource server states what it needs and the
-    /// agent asks for that and nothing more. When the escalation is not approved, the original 403
-    /// is returned unchanged.</para>
+    /// <para>The resource server says what it needs, and you say what the agent may ask for: set
+    /// <see cref="RequestOptions.AllowedDetails"/>, <see cref="RequestOptions.AllowDetails"/> or both. A 403 that asks
+    /// for a permission throws <see cref="LumoAuthPermissionDeniedException"/> when neither is set or when they do not
+    /// permit it, and LumoAuth gets no request. Without the header, or when the approver refuses, the original 403 is
+    /// returned unchanged.</para>
+    /// <para>The first request carries the agent's token. It goes to LumoAuth, and to the origins in
+    /// <see cref="RequestOptions.AllowedOrigins"/>.</para>
+    /// <para>The address must be <c>https</c>, or <c>http</c> on this machine. The SDK's own HTTP client follows no
+    /// redirect; set <c>AllowAutoRedirect = false</c> on a client that you supply. With a DPoP-bound agent, the request
+    /// carries a proof.</para>
     /// </summary>
+    /// <exception cref="LumoAuthPermissionDeniedException">The server asks for a permission that the options do not permit.</exception>
+    /// <exception cref="LumoAuthValidationException">The address is not <c>https</c> and not on this machine, or its origin is not listed. No request is sent.</exception>
     public async Task<HttpResponseMessage> CallWithEscalationAsync(string method, string url, object? body = null, RequestOptions? options = null, CancellationToken cancellationToken = default)
     {
         TraceContext.BeginCall(_trace);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var target) || !SafeValues.IsSecure(target))
+        {
+            throw new LumoAuthValidationException("CallWithEscalationAsync needs a full https URL (http only on this machine): the request carries the agent's token");
+        }
+        SafeValues.RequireTokenDestination(url, _client.Transport.BaseUrl, options?.AllowedOrigins);
         if (string.IsNullOrEmpty(_delegatedToken))
         {
             // The first attempt carries the agent's own token to the resource server. An API key never goes there.
             (_source as LumoAgent)?.RequireOAuthCredential("JitContext.CallWithEscalationAsync");
         }
         var bearer = await BearerAsync(cancellationToken).ConfigureAwait(false);
-        var response = await _client.Transport.SendRawAsync(method, url, RequestWith(body, bearer!), cancellationToken).ConfigureAwait(false);
+        var response = await SendToResourceAsync(method, url, body, bearer!, _client.Transport.BearerIsDpopBound, cancellationToken).ConfigureAwait(false);
         if ((int)response.StatusCode != 403)
         {
             return response;
@@ -297,15 +343,74 @@ public sealed class JitContext : IAsyncDisposable
             // The server's hint is unusable; hand back the original 403.
             return response;
         }
-        var opts = options ?? new RequestOptions { Justification = "Required for user request" };
+        var opts = options ?? new RequestOptions();
+        var origin = SafeValues.Origin(target);
+        try
+        {
+            RequireAllowed(opts, required, origin);
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+        if (string.IsNullOrWhiteSpace(opts.Justification))
+        {
+            // The approver sees which server asked, and not only that somebody did.
+            opts = opts with { Justification = $"The API at {origin} asks for this permission" };
+        }
         var result = await RequestPermissionAsync(required, opts, cancellationToken).ConfigureAwait(false);
         if (!result.IsApproved)
         {
             return response; // escalation refused: the original 403 stands
         }
         response.Dispose();
-        var token = await TokenAsync(result.RequestId, cancellationToken).ConfigureAwait(false);
-        return await CallAsync(token, method, url, body, cancellationToken).ConfigureAwait(false);
+        var token = await _client.Jit.TokenAsync(result.RequestId, cancellationToken).ConfigureAwait(false);
+        var bound = _client.Transport.Dpop is not null && string.Equals(token.TokenType, Jose.DpopProofSigner.Scheme, StringComparison.OrdinalIgnoreCase);
+        return await SendToResourceAsync(method, url, body, token.AccessToken, bound, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The server chose the permission, so the application decides whether the agent may ask for it.</summary>
+    private static void RequireAllowed(RequestOptions options, JsonElement required, string origin)
+    {
+        if (options.AllowedDetails is null && options.AllowDetails is null)
+        {
+            throw LumoAuthPermissionDeniedException.Local(
+                $"{origin} asks for a permission, and this call allows none. Name what the agent may ask for with RequestOptions.AllowedDetails or RequestOptions.AllowDetails");
+        }
+        var listed = options.AllowedDetails is not { } allowed || allowed.Any(entry => entry is not null && Tokens.AllowedDetails.Permits(entry is JsonElement e ? e : Json.ToElement(entry), required));
+        if (!listed || options.AllowDetails is { } decide && !decide(required, origin))
+        {
+            throw LumoAuthPermissionDeniedException.Local(
+                $"{origin} asks for a permission that RequestOptions.{(listed ? "AllowDetails" : "AllowedDetails")} does not allow. No permission was requested");
+        }
+    }
+
+    /// <summary>Sends to a resource server, with a DPoP proof for a bound token and one more attempt with the server's nonce.</summary>
+    private async Task<HttpResponseMessage> SendToResourceAsync(string method, string url, object? body, string token, bool bound, CancellationToken cancellationToken)
+    {
+        if (!bound || _client.Transport.Dpop is not { } dpop)
+        {
+            return await _client.Transport.SendRawAsync(method, url, RequestWith(body, token), cancellationToken).ConfigureAwait(false);
+        }
+        for (var attempt = 0; ; attempt++)
+        {
+            var request = RequestWith(body, token)
+                .Header("Authorization", Jose.DpopProofSigner.Scheme + " " + token)
+                .Header("DPoP", dpop.CreateProof(method.ToUpperInvariant(), url, token));
+            var response = await _client.Transport.SendRawAsync(method, url, request, cancellationToken).ConfigureAwait(false);
+            if (!response.Headers.TryGetValues(Jose.DpopProofSigner.NonceHeader, out var values) || values.FirstOrDefault() is not { Length: > 0 } nonce)
+            {
+                return response;
+            }
+            dpop.SetNonce(url, nonce);
+            if (attempt > 0 || (int)response.StatusCode != 401
+                || !response.Headers.WwwAuthenticate.Any(h => h.ToString().Contains(Jose.DpopProofSigner.UseDpopNonce, StringComparison.OrdinalIgnoreCase)))
+            {
+                return response;
+            }
+            response.Dispose();
+        }
     }
 
     private static ApiRequest RequestWith(object? body, string bearer)

@@ -42,7 +42,8 @@ public sealed record AAuthTokenResponse
             .Append(", RefreshToken = ").Append(Models.ModelHelpers.Presence(RefreshToken))
             .Append(", AuthorizationRequired = ").Append(AuthorizationRequired)
             .Append(", RequestToken = ").Append(Models.ModelHelpers.Presence(RequestToken))
-            .Append(", AuthorizationUri = ").Append(AuthorizationUri);
+            // The query of this address holds the request token.
+            .Append(", AuthorizationUri = ").Append(AuthorizationUri?.Split('?', '#')[0]);
         return true;
     }
 }
@@ -140,4 +141,7 @@ public sealed record VerifyOptions(string Issuer, string Resource)
 
     /// <summary>Tolerance on the expiry check; default zero, like the server.</summary>
     public TimeSpan ClockSkew { get; init; }
+
+    /// <summary>The cache that gave <see cref="Jwks"/>: the verifier asks it for a key that these do not have.</summary>
+    internal JwksCache? Cache { get; init; }
 }

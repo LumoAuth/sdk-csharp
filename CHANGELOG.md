@@ -132,6 +132,46 @@ The next release is a major version. Each entry has a migration line.
 - `ApprovalResult.Status` is null when the answer carries a status that is not a string. Reading such an
   answer threw `LumoAuthValidationException`.
   Before: `StatusAsync` threw for `"status": 1`. / Now: it returns a result whose `Status` is null and whose `IsApproved` is false.
+- **Security:** `JitContext.CallWithEscalationAsync` requests a permission only when you allow it. Set
+  `RequestOptions.AllowedDetails` (a list) or `RequestOptions.AllowDetails` (a function that gets the details and the
+  origin). The list is compared literally, and `*` is not a wildcard. Without the options, a 403 that asks for a
+  permission throws `LumoAuthPermissionDeniedException` and LumoAuth gets no request. The URL must use `https`, or
+  `http` on the same machine. The default justification names the API's origin.
+  Before: the SDK requested what the API named. / Now: add `AllowedDetails` or `AllowDetails` to the call.
+- **Security:** a token goes to another origin only when you list it. `JitContext.CallWithEscalationAsync` and the request
+  methods of `DelegationChain` send the token to LumoAuth, and to the origins that you name. Another origin throws
+  `LumoAuthValidationException`, and nothing is sent.
+  Before: `chain.RequestJsonAsync("s1", "GET", "https://api.acme.com/x")` sent the delegated token. / Now: call
+  `chain.RequestJsonAsync("s1", "GET", "https://api.acme.com/x", null, ["https://api.acme.com"])`, and set
+  `RequestOptions.AllowedOrigins` for `CallWithEscalationAsync`.
+- **Security:** `AddLumoAuthUserToken()` sends the user's token only to the server of the client's `BaseAddress` and to
+  LumoAuth. A request to another server throws `LumoAuthValidationException`. The client follows no redirect.
+  Before: every request of the client carried the token. / Now: name other servers with
+  `AddLumoAuthUserToken("https://invoices.example.com")`.
+- **Security:** `McpAuthHandler` refuses a request to another scheme, host or port than the one of its resource, with
+  `LumoAuthValidationException`. It turns off redirects on its inner handler, and an inner handler that has already sent
+  a request with redirects on throws `LumoAuthConfigException`.
+  Before: such a request carried the MCP token, and a redirect was followed. / Now: use another `HttpClient` for other
+  servers, and configure the final address of an MCP server that redirects.
+- **Security:** an empty value is an error. This covers `CheckOptions.ForUser`, `ForAgent`, `UserId` and `AgentId`, the
+  tokens of `WithAccessToken`, `UserInfoAsync`, `Mcp.TokenAsync` and `Jit.RedeemAsync`, the user of a connection token
+  or a JIT task, and the credentials in the options. `WithAccessToken` no longer reads `LUMOAUTH_API_KEY`. A
+  `TokenProvider` that returns an empty string throws; `null` still means that there is no token. In the configuration
+  of ASP.NET Core, an empty value still counts as unset.
+  Before: the call ran with the credential or for the subject of the application. / Now: it throws; pass `null` or leave
+  the option out when you want that.
+- **Security:** `AAuthClaims.VerifyProofOfPossession` accepts a signature once, at most 300 seconds after its time and at
+  most 30 seconds before it. The signature must cover every part that `AAuthSigner` signs.
+  Before: a second call with the same request passed. / Now: call it once per request, and share a `ReplayCache` in
+  `ProofOfPossessionOptions` between the instances of an API.
+- **Security:** `AccessTokenVerifier` refuses a token whose `cnf` has no `jkt`, with the reason `DPOP_NOT_BOUND`.
+  Before: it was accepted as a bearer token. / Now: 401 in the ASP.NET Core bearer scheme; no code change is needed.
+- **Security:** keys are cached for ten minutes at most, and a longer `ttl` counts as ten minutes. During an outage the
+  old keys are used until one hour after the last successful read. RSA keys must have 2048 to 8192 bits.
+  Before: one hour, and one more hour after each failed read. / Now: no code change is needed.
+- **Security:** `HttpRequest.ToIncomingRequestAsync()` reads at most 1 MiB and throws `BadHttpRequestException` with
+  status 413 for a larger body.
+  Before: no limit. / Now: call `ToIncomingRequestAsync(maxBodyBytes)` for larger bodies.
 
 ### Added
 
@@ -268,15 +308,17 @@ The next release is a major version. Each entry has a migration line.
   `LumoAuthDefaults.ScopeClaimType`; `ClaimsPrincipal.GetScopes()` and `HasScope(scope)`;
   `LumoAuthPrincipal.TokenIsForThisApiOnly`. The bearer scheme accepts the `DPoP` scheme with a proof, answers 403
   with `insufficient_scope` for a missing required scope, and issues one `scope` claim for each scope.
+- `ProofOfPossessionOptions` (`MaxAge`, `ReplayCache`, `TimeProvider`), a `JwksCache` constructor with a `TimeProvider`,
+  `JitContext.RequestOptions.AllowedDetails` and `AllowDetails`, `AddLumoAuthUserToken(params string[] origins)`, and
+  `ToIncomingRequestAsync(maxBodyBytes)`.
 
 ### Changed
 
 - **Security:** the type of an access token is `at+jwt` or its long name `application/at+jwt` (RFC 9068), in exactly
   this spelling. `AccessTokenVerifier` accepted both names in any mix of capitals, and now refuses `AT+JWT` with the
   reason `wrong_type`. The ASP.NET Core bearer scheme accepts the same two values. LumoAuth writes `at+jwt`.
-- An `ApprovalRequest` without `OnBehalfOf`, or with an empty one, is a request to the agent's owner. It threw
-  `LumoAuthValidationException` ("onBehalfOf is required") before any request. A value of white space alone still
-  throws. Check the value yourself where an empty user must stop the call.
+- An `ApprovalRequest` without `OnBehalfOf` is a request to the agent's owner. It threw `LumoAuthValidationException`
+  ("onBehalfOf is required") before any request. An empty value, or one of white space alone, still throws.
 - An option always wins over the environment. `new LumoAgent(new LumoAgentOptions { ClientSecret = ... })` or
   `{ ApiKey = ... }` no longer reads a private key from the environment, so it no longer throws
   `LumoAuthConfigException` when `LUMOAUTH_AGENT_PRIVATE_KEY` is set too. Two methods in the options still throw.
@@ -291,6 +333,21 @@ The next release is a major version. Each entry has a migration line.
   emoji was refused too early.
   Before: 101 emoji threw `LumoAuthValidationException`. / Now: 200 are accepted, as LumoAuth accepts them.
 - One trace ID covers the redemption inside `Approvals.RequireAsync`, next to the create request and the polls.
+- **Security:** an ID that is exactly `.` or `..` is refused as a part of a path before any request.
+- **Security:** a credential with a line break, a control character or a non-ASCII character is refused, and no error
+  shows it.
+- **Security:** `Timeout` also covers the time to read an answer. An answer above 32 MiB, or 1 MiB for a discovery
+  document or a key set, throws `LumoAuthNetworkException`. `RequestRawAsync` still gives you the stream without a limit.
+- **Security:** `ToString()` of a record shows its complete JSON (`Raw`, `Claims`, `Header`) as `present` or `absent`.
+  `UserAuthorizationRequest.IdTokenHint` and the query of `AAuthTokenResponse.AuthorizationUri` are hidden too.
+- **Security (`LumoAuth.AspNetCore`):** the HTTP log of the `LumoAuth` client has the method, the origin, the status and
+  the time of a request, and no path or headers. A path can hold an approval token. The log category is
+  `System.Net.Http.HttpClient.LumoAuth`. The client of `AddLumoAuthUserToken()` hides its secret headers.
+- An error of the network or of an unreadable answer names the origin or the route, and no longer the path.
+- The `HttpClient` of `ApiClientConfigAsync()` sends only to LumoAuth, follows no redirect and has the configured timeout.
+- `JitTokenVerifier.Covers` refuses a malformed entry, such as `actions` that is not a list of strings.
+- `DelegationChain` renews a delegated token with its scopes before it expires. `HasDelegation` returns false for one that
+  has expired.
 
 ### Fixed
 
@@ -300,6 +357,12 @@ The next release is a major version. Each entry has a migration line.
 - `RoutesTests` expects the 61 routes of the current registry, with `jit.redeem`.
 - `ApprovalResult.AuthorizationDetails` of a `RequireAsync` result holds the facts of the redemption when the status
   answer did not repeat them.
+- **Security:** `InMemoryDpopReplayCache` accepts a key once when several requests arrive together, and it keeps its limit.
+  A full cache refuses new proofs until old ones expire.
+- **Security:** a revocation or a new user token in `DelegationChain` also stops an exchange or a consent that is under
+  way. The tokens of that call are dropped.
+- `JitContext` of a DPoP-bound agent sends its calls with the DPoP scheme and a proof. It sent the token as a bearer token.
+- `ToIncomingRequestAsync` reads a body without a stated length, which HTTP/2 allows. It returned an empty body.
 
 ## 2.0.0 — 2026-12-16
 

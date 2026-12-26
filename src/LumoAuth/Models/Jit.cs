@@ -48,7 +48,8 @@ public sealed record CreateTaskRequest
         {
             body["parent_task_id"] = ParentTaskId;
         }
-        if (!string.IsNullOrWhiteSpace(OnBehalfOf))
+        Internal.SafeValues.RefuseBlank(OnBehalfOf, nameof(OnBehalfOf));
+        if (OnBehalfOf is not null)
         {
             body["on_behalf_of"] = OnBehalfOf;
         }
@@ -94,6 +95,8 @@ public sealed record JitTask : IRawPayload<JitTask>
     [JsonIgnore] public JsonElement Raw { get; init; }
 
     public JitTask WithRaw(JsonElement raw) => this with { Raw = raw };
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>
@@ -175,6 +178,8 @@ public sealed record JitRequest : IRawPayload<JitRequest>
     public bool IsApproved => Status == StatusApproved;
     public bool IsPending => Status == StatusPending;
     public bool IsDenied => Status == StatusDenied;
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }
 
 /// <summary>
@@ -210,7 +215,8 @@ public sealed record JitRedeemRequest
 
     internal Dictionary<string, object?> ToBody()
     {
-        if (string.IsNullOrWhiteSpace(Token) && string.IsNullOrWhiteSpace(GrantId))
+        Internal.SafeValues.RefuseBlank(Token, nameof(Token));
+        if (Token is null && string.IsNullOrWhiteSpace(GrantId))
         {
             throw new LumoAuthValidationException("a redemption needs the JIT token (JitRedeemRequest.WithToken) or the ID of the grant (JitRedeemRequest.ForGrant)");
         }
@@ -283,4 +289,6 @@ public sealed record JitRedemption
 
     /// <summary>LumoAuth's full answer.</summary>
     public JsonElement Raw { get; init; }
+
+    private bool PrintMembers(System.Text.StringBuilder builder) => ModelHelpers.PrintWithoutJson(this, builder);
 }

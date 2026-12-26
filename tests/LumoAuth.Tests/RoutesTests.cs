@@ -13,6 +13,16 @@ public class RoutesTests
             Routes.Path(Routes.AbacSetUserAttribute, new Dictionary<string, string> { ["orgId"] = "a b", ["userId"] = "u/1", ["attributeSlug"] = "dept" }));
     }
 
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void DotSegmentsAreRefused(string value)
+    {
+        Assert.Equal("/orgs/a..b", Routes.BuildPath("/orgs/{orgId}", new Dictionary<string, string> { ["orgId"] = "a..b" }));
+        var e = Assert.Throws<LumoAuthValidationException>(() => Routes.BuildPath("/orgs/{orgId}/x", new Dictionary<string, string> { ["orgId"] = value }));
+        Assert.Contains("orgId", e.Message);
+    }
+
     [Fact]
     public void MissingParameterIsAConfigError()
     {

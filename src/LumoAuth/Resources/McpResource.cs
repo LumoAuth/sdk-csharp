@@ -52,8 +52,9 @@ public sealed class McpResource
     public async Task<McpToken> TokenDetailedAsync(string serverId, string? subjectToken = null, CancellationToken cancellationToken = default)
     {
         ValidateServerId(serverId);
+        SafeValues.RefuseBlank(subjectToken, nameof(subjectToken));
         var token = subjectToken;
-        if (string.IsNullOrWhiteSpace(token))
+        if (token is null)
         {
             if (_http.HasAgentApiKey)
             {

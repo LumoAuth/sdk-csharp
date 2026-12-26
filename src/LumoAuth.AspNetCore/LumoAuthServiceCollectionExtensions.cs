@@ -91,27 +91,26 @@ public static class LumoAuthServiceCollectionExtensions
         LumoAuthEnvironment.AgentClientId, LumoAuthEnvironment.AgentClientSecret, LumoAuthEnvironment.AgentPrivateKey, LumoAuthEnvironment.AgentApiKey,
     };
 
+    /// <summary>Says that the named HTTP client is registered, so a second <c>AddLumoAuth</c> does not log each request twice.</summary>
+    private sealed class HttpClientMarker
+    {
+    }
+
     private static LumoAuthBuilder AddLumoAuthCore(IServiceCollection services)
     {
         services.AddOptions();
         // The standard LUMOAUTH_… names fill what the LumoAuth section and the code left unset.
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<LumoAuthOptions>, LumoAuthOptionsFromStandardNames>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<LumoAgentOptions>, LumoAgentOptionsFromStandardNames>());
-        services.AddHttpClient(LumoAuthDefaults.HttpClientName)
-            // No redirect is followed: an API key, a token or a request body never goes on to another server. The
-            // handler that the application configured for this client is kept; only this setting is changed.
-            .ConfigurePrimaryHttpMessageHandler((handler, _) =>
-            {
-                switch (handler)
-                {
-                    case SocketsHttpHandler sockets:
-                        sockets.AllowAutoRedirect = false;
-                        break;
-                    case HttpClientHandler client:
-                        client.AllowAutoRedirect = false;
-                        break;
-                }
-            });
+        if (!services.Any(d => d.ServiceType == typeof(HttpClientMarker)))
+        {
+            services.AddSingleton<HttpClientMarker>();
+            // The handler that the application configured for this client is kept: only its redirect setting is changed.
+            var http = services.AddHttpClient(LumoAuthDefaults.HttpClientName);
+            LumoAuthHttpClientSafety.RefuseRedirects(http);
+            LumoAuthHttpClientSafety.RedactHeaders(http);
+            LumoAuthHttpClientSafety.LogWithoutAddresses(http);
+        }
         services.AddHttpContextAccessor();
         services.TryAddSingleton(sp =>
         {
