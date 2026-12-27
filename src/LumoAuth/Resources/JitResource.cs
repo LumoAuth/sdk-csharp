@@ -38,7 +38,12 @@ public sealed class JitResource
         await _http.CallElementAsync(Routes.JitCompleteTask, new Dictionary<string, string> { ["taskId"] = taskId }, null, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Closes a task with an outcome and audit notes.</summary>
+    /// <summary>
+    /// Runs the risk evaluation of a task now. This is a reviewer call: it needs a user access token with the
+    /// <c>jit:approve</c> scope, not an agent credential. LumoAuth suspends the task and revokes its tokens when a risk
+    /// rule applies, and answers <c>action</c>: <c>continue</c>, <c>suspended</c> or <c>none</c>. The call does not close
+    /// the task (<see cref="CompleteTaskAsync"/> does), and LumoAuth does not read <paramref name="request"/>.
+    /// </summary>
     public async Task<IReadOnlyDictionary<string, JsonElement>> EvaluateTaskAsync(string taskId, EvaluateTaskRequest? request = null, CancellationToken cancellationToken = default)
     {
         RequireTaskId(taskId);

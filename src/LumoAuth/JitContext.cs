@@ -201,7 +201,11 @@ public sealed class JitContext : IAsyncDisposable
         await CompleteTaskAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Closes a task (the current one when <paramref name="taskId"/> is null) with an outcome and audit notes.</summary>
+    /// <summary>
+    /// Runs the risk evaluation of a task (the current one when <paramref name="taskId"/> is null); see
+    /// <c>Jit.EvaluateTaskAsync</c>. LumoAuth accepts it only from a user with the <c>jit:approve</c> scope. The context
+    /// of a <see cref="LumoAgent"/> gets a 401: call it on a client that holds the reviewer's token.
+    /// </summary>
     public async Task<IReadOnlyDictionary<string, JsonElement>> EvaluateTaskAsync(EvaluateTaskRequest? request = null, string? taskId = null, CancellationToken cancellationToken = default)
     {
         var target = string.IsNullOrWhiteSpace(taskId) ? _taskId : taskId;
@@ -274,7 +278,11 @@ public sealed class JitContext : IAsyncDisposable
         return (await _client.Jit.TokenAsync(requestId, cancellationToken).ConfigureAwait(false)).AccessToken;
     }
 
-    /// <summary>The requests awaiting human approval.</summary>
+    /// <summary>
+    /// The requests awaiting human approval. LumoAuth accepts it only from a user with the <c>jit:approve</c> scope. The
+    /// context of a <see cref="LumoAgent"/> gets a 401: call <c>Jit.PendingAsync</c> on a client that holds the
+    /// reviewer's token.
+    /// </summary>
     public async Task<IReadOnlyList<JitRequest>> PendingRequestsAsync(CancellationToken cancellationToken = default)
     {
         TraceContext.BeginCall(_trace);

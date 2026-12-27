@@ -25,8 +25,15 @@ public interface IRawPayload<out T>
 /// <param name="Timeout">the longest total wait</param>
 public sealed record WaitOptions(TimeSpan PollInterval, TimeSpan Timeout)
 {
-    /// <summary>Approval defaults: 1.5s polls, 90s deadline (the server's push request TTL is 120s).</summary>
-    public static readonly WaitOptions ApprovalDefaults = new(TimeSpan.FromMilliseconds(1500), TimeSpan.FromSeconds(90));
+    /// <summary>
+    /// Approval defaults: 1.5s polls, 125s deadline. A request without <c>ExpiresIn</c> stays open for 120 seconds, and
+    /// 5 seconds more let the SDK read an answer of the last second.
+    /// </summary>
+    public static readonly WaitOptions ApprovalDefaults = new(TimeSpan.FromMilliseconds(1500), TimeSpan.FromSeconds(125));
+
+    /// <summary>The approval defaults for a request that stays open for this many seconds. LumoAuth raises a value below 60 to 60.</summary>
+    internal static WaitOptions ApprovalDefaultsFor(int? expiresIn)
+        => expiresIn is { } seconds ? ApprovalDefaults with { Timeout = TimeSpan.FromSeconds(Math.Max(seconds, 60) + 5.0) } : ApprovalDefaults;
 
     /// <summary>JIT defaults: 5s polls, 5 minute deadline.</summary>
     public static readonly WaitOptions JitDefaults = new(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5));

@@ -253,7 +253,8 @@ public sealed class ApprovalsResource
                 202);
         }
         options?.OnCreated?.Invoke(created);
-        return await WaitForAsync(created.Token!, options, cancellationToken).ConfigureAwait(false);
+        var defaults = WaitOptions.ApprovalDefaultsFor(request.ExpiresIn);
+        return await WaitForAsync(created.Token!, options?.OrDefaults(defaults) ?? defaults, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>A status of the server for an error message: printable characters only, at most 40.</summary>

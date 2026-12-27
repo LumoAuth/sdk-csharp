@@ -1296,7 +1296,7 @@ catch (LumoAuthApprovalNotDeliveredException e)
 }
 ```
 
-By default, the SDK polls every 1.5 seconds for up to 90 seconds. A request that is still pending at the deadline, or that expired on the server, throws `LumoAuthApprovalTimeoutException`, and `e.Approval.Status` tells the two apart.
+By default, the SDK polls every 1.5 seconds until 5 seconds after the request expires: 125 seconds, or `ExpiresIn` plus 5 seconds when you set it. A request that is still pending at the deadline, or that expired on the server, throws `LumoAuthApprovalTimeoutException`, and `e.Approval.Status` tells the two apart.
 
 `RequireAsync` never returns a result that you have to check. A denial throws `LumoAuthApprovalDeniedException`. The same exception is thrown for a cancelled request, for a status that this SDK version does not know and for an answer without a status, and its message names the status. A failed request to LumoAuth throws the usual API or network exception. A cancelled `CancellationToken` throws `OperationCanceledException`.
 
@@ -1460,7 +1460,7 @@ The request must be no broader than one entry of `AllowedDetails`. It has the sa
 
 The URL must use `https`, or `http` on the same machine. The reviewer sees the origin of the API as the reason when you set no `Justification`. A DPoP-bound agent sends a proof with the call. The first request carries the agent's own token. It goes to LumoAuth, and to the origins in `AllowedOrigins`. A URL with another origin throws `LumoAuthValidationException`, and nothing is sent. An entry is an exact origin without a path. Write the list in your code. Never build it from the URL of the call, because that URL can come from a model or from the result of a tool.
 
-`DelegateOnBehalfOfAsync(userToken)` makes later requests act for a user. `EvaluateTaskAsync` reports the task's outcome. Disposing the context calls `CompleteTaskAsync`.
+`DelegateOnBehalfOfAsync(userToken)` makes later requests act for a user. Disposing the context calls `CompleteTaskAsync`.
 
 A valid JIT token shows that the action was approved. It does not show whether the action already ran, and an API that only verifies the token accepts it again until it expires. `Jit.RedeemAsync` asks LumoAuth to count one use of the grant. Call it right before the action, and run the action only when the call returns:
 
@@ -2148,7 +2148,8 @@ The tables list each method, what it does and the credential or scope that it ne
 | `Approvals.RequestAndWaitAsync` | The same requests, with the outcome as a value. Check `IsApproved`. | Agent |
 | `Approvals.CreateAsync`, `StatusAsync`, `WaitForAsync` | Creates, reads and waits for approval requests, one step at a time. | Agent |
 | `Approvals.RedeemAsync` | Redeems one use of an approved request right before the action. Returns only for a confirmed redemption, and is never repeated by the SDK. | Agent |
-| `Jit.CreateTaskAsync`, `RequestAsync`, `StatusAsync`, `TokenAsync`, `CompleteTaskAsync`, `EvaluateTaskAsync` | The JIT task and request lifecycle. `JitContext` wraps these calls. | Agent |
+| `Jit.CreateTaskAsync`, `RequestAsync`, `StatusAsync`, `TokenAsync`, `CompleteTaskAsync` | The JIT task and request lifecycle. `JitContext` wraps these calls. | Agent |
+| `Jit.EvaluateTaskAsync` | Runs the risk evaluation of a task now, and does not close it. | User token with `jit:approve` |
 | `Jit.RedeemAsync` | Redeems one use of a JIT grant right before the action. Returns only for a confirmed redemption, and is never repeated by the SDK. | The JIT token itself, or the agent with the grant ID |
 | `CallDigest.Of`, `CallDigest.Canonical` | The digest of one exact call (`call_sha256`) and its canonical text. No request. | None |
 | `Jit.PendingAsync` | Lists requests that are pending human review. | User token with `jit:approve` |

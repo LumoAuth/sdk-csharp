@@ -65,9 +65,9 @@ public enum TaskResult
     Cancelled,
 }
 
-/// <summary>How a task ended, for the audit record.</summary>
-/// <param name="Result">defaults to <see cref="TaskResult.Completed"/></param>
-/// <param name="Notes">attached to the audit record</param>
+/// <summary>The body of the evaluation of a JIT task. LumoAuth does not read its members and records no outcome.</summary>
+/// <param name="Result">has no effect; defaults to <see cref="TaskResult.Completed"/></param>
+/// <param name="Notes">has no effect</param>
 public sealed record EvaluateTaskRequest(TaskResult Result = TaskResult.Completed, string? Notes = null)
 {
     public static EvaluateTaskRequest Completed() => new();

@@ -576,6 +576,25 @@ public class ApprovalRequireVectorTests
         Assert.True(ran >= 10);
     }
 
+    [Theory]
+    [InlineData(null, 125)]
+    [InlineData(300, 305)]
+    [InlineData(30, 65)] // LumoAuth raises a value below 60 to 60
+    public async Task TheDefaultWaitOutlastsTheRequest(int? expiresIn, int seconds)
+    {
+        var server = new FakeServer();
+        server.On(CreatePath, Reply.Json(201, "{\"approval_token\":\"tok_1\",\"status\":\"pending\"}"));
+        server.On(CreatePath + "/tok_1/status", Reply.Json("{\"status\":\"pending\",\"approval_token\":\"tok_1\"}"));
+        using var lumo = server.NewClient();
+        var clock = new ManualTimeProvider();
+        lumo.Approvals.TimeProvider = clock;
+        var start = clock.GetUtcNow();
+        var result = await lumo.Approvals.RequestAndWaitAsync(
+            new ApprovalRequest { TaskId = "t", Reason = "r", ExpiresIn = expiresIn }, new WaitOptions { PollInterval = TimeSpan.FromSeconds(1) });
+        Assert.True(result.IsPending);
+        Assert.Equal(seconds, (clock.GetUtcNow() - start).TotalSeconds);
+    }
+
     [Fact]
     public async Task TheCallerSeesTheCreatedRequestBeforeTheWaitAndItsObjectIsNotChanged()
     {
